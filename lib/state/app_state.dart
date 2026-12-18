@@ -107,6 +107,9 @@ class AppState extends ChangeNotifier {
 
   final Map<String, ConnResult> connResults = {};
 
+  /// 最近一次拉取新增的模型（供模型管理页「只看新模型」筛选）。
+  final Map<String, Set<String>> newModelKeysByProvider = {};
+
   AppState({KeyStore? keyStore, bool persist = true})
       : _keyStore = keyStore ?? SecureKeyStore(),
         _persist = persist {
@@ -2346,6 +2349,13 @@ class AppState extends ChangeNotifier {
         buf.writeln('- ${s.name}（${skillStageLabel(s.stage)}；${skillPermissionLabel(s.permission)}）：${s.description}');
       }
     }
+    if (p.clarifyQuestions.isNotEmpty) {
+      buf.writeln('审题问答：');
+      for (final q in p.clarifyQuestions) {
+        final a = (p.clarifyAnswers[q] ?? '').trim();
+        buf.writeln('- 问：$q\n  答：${a.isEmpty ? '（学生未回答，可按合理默认处理）' : a}');
+      }
+    }
     final sp = p.skillParams;
     buf.writeln('Skill 参数：范围=${sp.scope}；语气=${sp.tone}；长度=${sp.length > 0 ? '约 ${sp.length} 字' : '适中'}；是否产生提案=${sp.propose ? '是' : '否'}${sp.lockBlocks ? '；接受后锁定块' : ''}');
     final blocks = scopedBlocks(p, forBlockId: forBlockId);
@@ -2427,6 +2437,30 @@ class AppState extends ChangeNotifier {
     p.updatedAt = DateTime.now();
     _changed();
     return res;
+  }
+
+  /// 一键应用本地检查建议（错别字 / 半角标点等行内替换）。返回 null 表示成功。
+  String? applyIssueFix(String projectId, String issueId) {
+    final p = projectById(projectId);
+    if (p == null) return '项目不存在';
+    final list = p.issues.where((i) => i.id == issueId).toList();
+    if (list.isEmpty) return '问题不存在';
+    final issue = list.first;
+    final b = issue.blockId.isEmpty ? null : p.blockById(issue.blockId);
+    if (b == null) return '对应块已不存在，请重新运行检查';
+    if (b.isLocked) return '该块已锁定，请先解锁';
+    if (issue.start < 0 ||
+        issue.end < issue.start ||
+        issue.end > b.text.length ||
+        issue.suggestion.isEmpty) {
+      return '这个问题不支持一键替换，请打开块手动修改';
+    }
+    final newText = b.text.replaceRange(issue.start, issue.end, issue.suggestion);
+    forceBlockText(p, b, newText);
+    p.issues.removeWhere((i) => i.id == issueId);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return null;
   }
 
   Future<void> generateOutline(String projectId) async {
@@ -2581,6 +2615,7 @@ class AppState extends ChangeNotifier {
     String instruction = '',
     String annotationId = '',
     String extraContext = '',
+    SkillParams? params,
   }) async {
     final p0 = projectById(projectId);
     if (p0 == null) return;
@@ -2626,12 +2661,13 @@ class AppState extends ChangeNotifier {
                 '[${a.type.label}] ${a.content}${a.quote.trim().isEmpty ? '' : '（针对：${a.quote.trim()}）'}';
           }
         }
+        final useParams = params ?? cur.skillParams.copy();
         final draft = await tasks.reviseBlock(
           project: cur,
           block: block,
           kind: kind,
           instruction: instruction,
-          params: cur.skillParams.copy(),
+          params: useParams,
           context: buildContext(cur, forBlockId: blockId),
           annotationContext: annContext,
           styleHint: _styleHint(cur),
@@ -2664,7 +2700,7 @@ class AppState extends ChangeNotifier {
             tokens: draft.meta.totalTokens,
             costUsd: draft.meta.costUsd,
             aiFlavor: draft.aiFlavor,
-            lockOnAccept: cur.skillParams.lockBlocks,
+            lockOnAccept: useParams.lockBlocks,
           ),
         );
         cur.updatedAt = DateTime.now();
@@ -3300,6 +3336,7 @@ class AppState extends ChangeNotifier {
     final now = DateTime.now();
     final byId = {for (final m in existing) m.id: m};
     final fetchedIds = <String>{};
+    final newKeys = <String>{};
     var added = 0;
     for (final raw in res.models) {
       fetchedIds.add(raw.id);
@@ -3324,6 +3361,7 @@ class AppState extends ChangeNotifier {
           enabled: true,
           lastFetchedAt: now,
         ));
+        newKeys.add('$providerId::${raw.id}');
         added++;
       }
     }
@@ -3333,6 +3371,7 @@ class AppState extends ChangeNotifier {
         m.hidden = true;
       }
     }
+    newModelKeysByProvider[providerId] = newKeys;
     _changed();
     return FetchOutcome(
       ok: true,
@@ -3379,6 +3418,20 @@ class AppState extends ChangeNotifier {
   void toggleModelEnabled(String modelKey) {
     for (final m in data.models) {
       if (m.key == modelKey) m.enabled = !m.enabled;
+    }
+    _changed();
+  }
+
+  void setModelEnabled(String modelKey, bool enabled) {
+    for (final m in data.models) {
+      if (m.key == modelKey) m.enabled = enabled;
+    }
+    _changed();
+  }
+
+  void setModelHidden(String modelKey, bool hidden) {
+    for (final m in data.models) {
+      if (m.key == modelKey) m.hidden = hidden;
     }
     _changed();
   }
@@ -3848,6 +3901,21 @@ class AppState extends ChangeNotifier {
   void updateSettings(AppSettings settings) {
     data.settings = settings;
     _changed();
+  }
+
+  Future<void> resetAll() async {
+    for (final p in data.providers) {
+      try {
+        await _keyStore.delete(p.id);
+      } catch (_) {}
+    }
+    _apiKeys.clear();
+    connResults.clear();
+    data = _seed();
+    _ensureDefaults();
+    queue.clear();
+    _changed();
+    toast('已清空本机全部数据（项目、配置、Key、用量）');
   }
 
   // -------------------------------------------------------------------------

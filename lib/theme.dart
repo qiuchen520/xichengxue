@@ -1,0 +1,367 @@
+import 'package:flutter/material.dart';
+
+/// 应用配色（支持浅色 / 深色 / 高对比）。
+@immutable
+class AppPalette extends ThemeExtension<AppPalette> {
+  final Color bg;
+  final Color card;
+  final Color cardAlt;
+  final Color text;
+  final Color muted;
+  final Color line;
+  final Color ink;
+  final Color onInk;
+  final Color accent;
+  final Color accentDeep;
+  final Color accentSoft;
+  final Color good;
+  final Color bad;
+  final Color warn;
+  final Color gold;
+
+  const AppPalette({
+    required this.bg,
+    required this.card,
+    required this.cardAlt,
+    required this.text,
+    required this.muted,
+    required this.line,
+    required this.ink,
+    required this.onInk,
+    required this.accent,
+    required this.accentDeep,
+    required this.accentSoft,
+    required this.good,
+    required this.bad,
+    required this.warn,
+    required this.gold,
+  });
+
+  static const light = AppPalette(
+    bg: Color(0xFFF7F1E4),
+    card: Color(0xFFFFFDF8),
+    cardAlt: Color(0xFFF1E8D6),
+    text: Color(0xFF22333A),
+    muted: Color(0xFF64757B),
+    line: Color(0xFFE2D8C4),
+    ink: Color(0xFF20363C),
+    onInk: Color(0xFFFAF4E5),
+    accent: Color(0xFFE06A44),
+    accentDeep: Color(0xFFC85530),
+    accentSoft: Color(0xFFFBE6DC),
+    good: Color(0xFF3E8E6E),
+    bad: Color(0xFFC44536),
+    warn: Color(0xFFB0772B),
+    gold: Color(0xFFE4BE7E),
+  );
+
+  static const dark = AppPalette(
+    bg: Color(0xFF0F1B1F),
+    card: Color(0xFF192A30),
+    cardAlt: Color(0xFF21363D),
+    text: Color(0xFFF1EADA),
+    muted: Color(0xFF9DB0B4),
+    line: Color(0xFF2D454C),
+    ink: Color(0xFF0C171A),
+    onInk: Color(0xFFFAF4E5),
+    accent: Color(0xFFF08A64),
+    accentDeep: Color(0xFFE07A54),
+    accentSoft: Color(0xFF3A2A23),
+    good: Color(0xFF6FBF9A),
+    bad: Color(0xFFF08A80),
+    warn: Color(0xFFE4BE7E),
+    gold: Color(0xFFE4BE7E),
+  );
+
+  static const lightHigh = AppPalette(
+    bg: Color(0xFFFFFDF7),
+    card: Color(0xFFFFFFFF),
+    cardAlt: Color(0xFFF4EEDF),
+    text: Color(0xFF0A1215),
+    muted: Color(0xFF3E4C51),
+    line: Color(0xFF9AA6A9),
+    ink: Color(0xFF0E1D21),
+    onInk: Color(0xFFFFFFFF),
+    accent: Color(0xFFC9451B),
+    accentDeep: Color(0xFFA93712),
+    accentSoft: Color(0xFFFFE9DE),
+    good: Color(0xFF1E6B4F),
+    bad: Color(0xFFA32618),
+    warn: Color(0xFF7A4F11),
+    gold: Color(0xFFB98A3E),
+  );
+
+  static const darkHigh = AppPalette(
+    bg: Color(0xFF050B0D),
+    card: Color(0xFF0E1A1E),
+    cardAlt: Color(0xFF172A30),
+    text: Color(0xFFFFFFFF),
+    muted: Color(0xFFD0DCDE),
+    line: Color(0xFF6A878E),
+    ink: Color(0xFF020708),
+    onInk: Color(0xFFFFFFFF),
+    accent: Color(0xFFFFA07A),
+    accentDeep: Color(0xFFFF8A5E),
+    accentSoft: Color(0xFF3B241B),
+    good: Color(0xFF8FE0B8),
+    bad: Color(0xFFFFA198),
+    warn: Color(0xFFFFD68A),
+    gold: Color(0xFFFFD68A),
+  );
+
+  @override
+  AppPalette copyWith({
+    Color? bg,
+    Color? card,
+    Color? cardAlt,
+    Color? text,
+    Color? muted,
+    Color? line,
+    Color? ink,
+    Color? onInk,
+    Color? accent,
+    Color? accentDeep,
+    Color? accentSoft,
+    Color? good,
+    Color? bad,
+    Color? warn,
+    Color? gold,
+  }) {
+    return AppPalette(
+      bg: bg ?? this.bg,
+      card: card ?? this.card,
+      cardAlt: cardAlt ?? this.cardAlt,
+      text: text ?? this.text,
+      muted: muted ?? this.muted,
+      line: line ?? this.line,
+      ink: ink ?? this.ink,
+      onInk: onInk ?? this.onInk,
+      accent: accent ?? this.accent,
+      accentDeep: accentDeep ?? this.accentDeep,
+      accentSoft: accentSoft ?? this.accentSoft,
+      good: good ?? this.good,
+      bad: bad ?? this.bad,
+      warn: warn ?? this.warn,
+      gold: gold ?? this.gold,
+    );
+  }
+
+  @override
+  AppPalette lerp(ThemeExtension<AppPalette>? other, double t) {
+    if (other is! AppPalette) return this;
+    return AppPalette(
+      bg: Color.lerp(bg, other.bg, t)!,
+      card: Color.lerp(card, other.card, t)!,
+      cardAlt: Color.lerp(cardAlt, other.cardAlt, t)!,
+      text: Color.lerp(text, other.text, t)!,
+      muted: Color.lerp(muted, other.muted, t)!,
+      line: Color.lerp(line, other.line, t)!,
+      ink: Color.lerp(ink, other.ink, t)!,
+      onInk: Color.lerp(onInk, other.onInk, t)!,
+      accent: Color.lerp(accent, other.accent, t)!,
+      accentDeep: Color.lerp(accentDeep, other.accentDeep, t)!,
+      accentSoft: Color.lerp(accentSoft, other.accentSoft, t)!,
+      good: Color.lerp(good, other.good, t)!,
+      bad: Color.lerp(bad, other.bad, t)!,
+      warn: Color.lerp(warn, other.warn, t)!,
+      gold: Color.lerp(gold, other.gold, t)!,
+    );
+  }
+}
+
+extension PaletteX on BuildContext {
+  AppPalette get pal =>
+      Theme.of(this).extension<AppPalette>() ?? AppPalette.light;
+}
+
+ThemeData buildAppTheme({
+  required bool dark,
+  required bool highContrast,
+}) {
+  final AppPalette pal;
+  if (dark) {
+    pal = highContrast ? AppPalette.darkHigh : AppPalette.dark;
+  } else {
+    pal = highContrast ? AppPalette.lightHigh : AppPalette.light;
+  }
+  final scheme = ColorScheme.fromSeed(
+    seedColor: pal.ink,
+    brightness: dark ? Brightness.dark : Brightness.light,
+  ).copyWith(
+    primary: pal.accent,
+    onPrimary: Colors.white,
+    secondary: pal.ink,
+    onSecondary: pal.onInk,
+    surface: pal.card,
+    onSurface: pal.text,
+    error: pal.bad,
+    outline: pal.line,
+  );
+  final base = ThemeData(
+    useMaterial3: true,
+    brightness: dark ? Brightness.dark : Brightness.light,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: pal.bg,
+    splashFactory: InkSparkle.splashFactory,
+    visualDensity: VisualDensity.standard,
+    extensions: [pal],
+  );
+  return base.copyWith(
+    textTheme: base.textTheme.apply(
+      bodyColor: pal.text,
+      displayColor: pal.text,
+    ),
+    appBarTheme: AppBarTheme(
+      backgroundColor: pal.bg,
+      foregroundColor: pal.text,
+      elevation: 0,
+      scrolledUnderElevation: 0.5,
+      surfaceTintColor: Colors.transparent,
+      centerTitle: false,
+      titleTextStyle: TextStyle(
+        color: pal.text,
+        fontSize: 19,
+        fontWeight: FontWeight.w700,
+        letterSpacing: .3,
+      ),
+      iconTheme: IconThemeData(color: pal.text),
+    ),
+    cardTheme: CardThemeData(
+      color: pal.card,
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: pal.line),
+      ),
+    ),
+    dividerTheme: DividerThemeData(color: pal.line, thickness: 1, space: 1),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: pal.card,
+      hintStyle: TextStyle(color: pal.muted, fontSize: 14),
+      labelStyle: TextStyle(color: pal.muted),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: pal.line),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: pal.accent, width: 1.6),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: pal.bad),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: pal.bad, width: 1.6),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: pal.accent,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+        textStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: pal.text,
+        side: BorderSide(color: pal.line),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(13)),
+        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        foregroundColor: pal.accentDeep,
+        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      ),
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: pal.card,
+      selectedColor: pal.accentSoft,
+      side: BorderSide(color: pal.line),
+      labelStyle: TextStyle(color: pal.text, fontSize: 12.5),
+      secondaryLabelStyle: TextStyle(color: pal.accentDeep, fontSize: 12.5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: pal.card,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: pal.card,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      titleTextStyle: TextStyle(
+        color: pal.text,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+      ),
+      contentTextStyle: TextStyle(color: pal.text, fontSize: 14, height: 1.55),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: pal.ink,
+      contentTextStyle: TextStyle(color: pal.onInk, fontSize: 13.5),
+      actionTextColor: pal.gold,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      insetPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+    ),
+    tabBarTheme: TabBarThemeData(
+      labelColor: pal.accentDeep,
+      unselectedLabelColor: pal.muted,
+      indicatorColor: pal.accent,
+      dividerColor: Colors.transparent,
+      labelStyle: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+      unselectedLabelStyle:
+          const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: pal.card,
+      indicatorColor: pal.accentSoft,
+      surfaceTintColor: Colors.transparent,
+      height: 64,
+      labelTextStyle: WidgetStateProperty.resolveWith((states) {
+        final selected = states.contains(WidgetState.selected);
+        return TextStyle(
+          fontSize: 11.5,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected ? pal.accentDeep : pal.muted,
+        );
+      }),
+      iconTheme: WidgetStateProperty.resolveWith((states) {
+        final selected = states.contains(WidgetState.selected);
+        return IconThemeData(
+          size: 23,
+          color: selected ? pal.accentDeep : pal.muted,
+        );
+      }),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith((states) =>
+          states.contains(WidgetState.selected) ? Colors.white : pal.card),
+      trackColor: WidgetStateProperty.resolveWith((states) =>
+          states.contains(WidgetState.selected) ? pal.accent : pal.line),
+      trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+    ),
+    sliderTheme: SliderThemeData(
+      activeTrackColor: pal.accent,
+      inactiveTrackColor: pal.line,
+      thumbColor: pal.accent,
+      overlayColor: pal.accent.withValues(alpha: .14),
+      trackHeight: 3,
+    ),
+  );
+}
