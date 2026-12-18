@@ -10,7 +10,7 @@ void main() {
   });
 
   test('纯插入：start == end，应用后得到新文本', () {
-    const a = '他很高兴。';
+    const a = '他高兴。';
     const b = '他特别高兴。';
     final hunks = buildHunks(a, b);
     expect(hunks, hasLength(1));
@@ -19,6 +19,17 @@ void main() {
     expect(hunks.first.revisedText, '特别');
     expect(applyHunks(a, hunks, {hunks.first.id}), b);
     expect(applyHunks(a, hunks, {}), a);
+  });
+
+  test('替换一个词：合并为一个 replace hunk', () {
+    const a = '他很高兴。';
+    const b = '他特别高兴。';
+    final hunks = buildHunks(a, b);
+    expect(hunks, hasLength(1));
+    expect(hunks.first.kind, HunkKind.replace);
+    expect(hunks.first.originalText, '很');
+    expect(hunks.first.revisedText, '特别');
+    expect(applyHunks(a, hunks, {hunks.first.id}), b);
   });
 
   test('多处修改：部分接受只应用选中的 hunk', () {
@@ -36,11 +47,12 @@ void main() {
   });
 
   test('纯删除', () {
-    const a = '我非常开心';
-    const b = '我很开心';
+    const a = '他非常高兴。';
+    const b = '他高兴。';
     final hunks = buildHunks(a, b);
     expect(hunks, hasLength(1));
     expect(hunks.first.kind, HunkKind.delete);
+    expect(hunks.first.originalText, '非常');
     expect(applyHunks(a, hunks, {hunks.first.id}), b);
   });
 

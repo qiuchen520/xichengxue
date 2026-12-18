@@ -262,7 +262,9 @@ LocalCheckResult runLocalChecks(Project project) {
     // 7) 古诗 / 引用
     if (b.type == BlockType.poem) {
       poemCount++;
-      if (b.source.trim().isEmpty && !text.contains('——')) {
+      final hasCiteSource = project.citations
+          .any((c) => c.blockId == b.id && c.source.trim().isNotEmpty);
+      if (!hasCiteSource && !text.contains('——')) {
         addIssue(
           severity: Priority.should,
           category: '引用',

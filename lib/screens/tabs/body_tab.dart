@@ -72,7 +72,7 @@ class _BodyTabState extends State<BodyTab> {
       title: '章节管理',
       heightFactor: 0.72,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
-        final st = ctx.watch<AppState>();
+        final st = ctx.read<AppState>();
         final proj = st.projectById(widget.projectId);
         if (proj == null) return const SizedBox.shrink();
         final list = proj.chapters.toList()

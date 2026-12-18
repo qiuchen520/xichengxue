@@ -355,8 +355,9 @@ class _OutlineTabState extends State<OutlineTab> {
                   itemCount: items.length + 1,
                   onReorder: (oldIndex, newIndex) {
                     if (oldIndex >= items.length) return;
-                    if (newIndex > items.length) newIndex = items.length;
-                    state.reorderOutline(widget.projectId, oldIndex, newIndex);
+                    var target = newIndex;
+                    if (target > oldIndex) target -= 1;
+                    state.reorderOutline(widget.projectId, oldIndex, target);
                   },
                   proxyDecorator: (child, index, animation) => Material(
                     color: Colors.transparent,
