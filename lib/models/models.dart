@@ -451,9 +451,9 @@ class Skill {
     this.outputFormat = '修订提案',
     this.producesProposal = true,
     this.permission = 'proposal',
-    this.defaultParams = const SkillParams(),
+    SkillParams? defaultParams,
     this.builtIn = false,
-  });
+  }) : defaultParams = defaultParams ?? SkillParams();
 
   factory Skill.fromJson(Map<String, dynamic> j) => Skill(
         id: jStr(j['id']),
