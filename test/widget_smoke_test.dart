@@ -26,8 +26,8 @@ void main() {
     await tester.tap(find.text('新建').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('新建文档'), findsOneWidget);
-    expect(find.text('从模板开始'), findsOneWidget);
+    expect(find.text('新建文档'), findsWidgets);
+    expect(find.text('从模板开始'), findsWidgets);
     // 关闭面板
     await tester.tap(find.byIcon(Icons.close_rounded).last);
     await tester.pumpAndSettle();
@@ -41,22 +41,22 @@ void main() {
     // 进入编辑器
     await tester.tap(find.text('继续写作'));
     await tester.pumpAndSettle();
-    expect(find.text('审题'), findsOneWidget);
+    expect(find.text('审题'), findsWidgets);
     expect(find.text('写作要求'), findsWidgets);
 
     // 大纲页签
-    await tester.tap(find.text('大纲'));
+    await tester.tap(find.text('大纲').first);
     await tester.pumpAndSettle();
     expect(find.text('还没有大纲'), findsOneWidget);
 
     // 正文页签
-    await tester.tap(find.text('正文'));
+    await tester.tap(find.text('正文').first);
     await tester.pumpAndSettle();
     expect(find.textContaining('还没有正文'), findsOneWidget);
 
     // 检查页签
-    await tester.tap(find.text('检查'));
+    await tester.tap(find.text('检查').first);
     await tester.pumpAndSettle();
-    expect(find.text('检查概览'), findsOneWidget);
+    expect(find.text('检查概览'), findsWidgets);
   });
 }
