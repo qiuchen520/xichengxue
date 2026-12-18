@@ -202,9 +202,10 @@ class _DocsTabState extends State<_DocsTab> {
                       Text(
                         '曦城学',
                         style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.2,
+                          fontSize: 21,
+                          fontFamily: kSerifFont,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 1.6,
                           color: pal.text,
                         ),
                       ),
@@ -405,10 +406,11 @@ class _DocsTabState extends State<_DocsTab> {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 19,
-                  fontWeight: FontWeight.w800,
+                  fontSize: 20,
+                  fontFamily: kSerifFont,
+                  fontWeight: FontWeight.w700,
                   color: pal.onInk,
-                  height: 1.3,
+                  height: 1.35,
                 ),
               ),
               const SizedBox(height: 8),

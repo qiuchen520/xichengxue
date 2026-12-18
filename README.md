@@ -170,6 +170,7 @@ test/                           # 纯 Dart 逻辑单测（diff/checkers/schema/�
 - Anthropic / Gemini 目前为**非流式**请求（OpenAI 兼容与 Ollama 支持流式）。
 - 费用为按模型名关键词的估算值，不等同于厂商账单。
 - 图片块记录路径 / 说明，不把图片二进制打包进项目与备份。
+- 标题与古诗使用随包内置的 Noto Serif SC 子集（约 1.3MB），正文使用 Noto Sans SC 子集（约 0.9MB）；网页端无需从 Google Fonts 拉取中文字体，离线/受限网络也能正常显示中文（子集外生僻字会回退到系统字体）。
 - 云同步、语音 / OCR、思维导图 / 版本树未实现（见 P2）。
 
 ## 许可

@@ -169,6 +169,9 @@ class AppPalette extends ThemeExtension<AppPalette> {
   }
 }
 
+/// 标题/古诗用的宋体（Noto Serif SC 子集，随包内置，离线可用）。
+const String kSerifFont = 'NotoSerifSC';
+
 extension PaletteX on BuildContext {
   AppPalette get pal =>
       Theme.of(this).extension<AppPalette>() ?? AppPalette.light;
@@ -201,6 +204,7 @@ ThemeData buildAppTheme({
     useMaterial3: true,
     brightness: dark ? Brightness.dark : Brightness.light,
     colorScheme: scheme,
+    fontFamily: 'NotoSansSC',
     scaffoldBackgroundColor: pal.bg,
     splashFactory: InkSparkle.splashFactory,
     visualDensity: VisualDensity.standard,

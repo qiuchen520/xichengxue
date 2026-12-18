@@ -822,9 +822,12 @@ class _BodyTabState extends State<BodyTab> {
 
     Widget textWidget() {
       final style = TextStyle(
-        fontSize: b.type == BlockType.heading ? 18 : 15.5,
+        fontSize: b.type == BlockType.heading ? 19 : 15.5,
+        fontFamily: b.type == BlockType.heading || b.type == BlockType.poem
+            ? kSerifFont
+            : null,
         height: 1.8,
-        fontWeight: b.type == BlockType.heading ? FontWeight.w800 : FontWeight.w400,
+        fontWeight: b.type == BlockType.heading ? FontWeight.w700 : FontWeight.w400,
         color: b.type == BlockType.poem
             ? pal.ink
             : (b.isLocked ? pal.text.withValues(alpha: .82) : pal.text),
