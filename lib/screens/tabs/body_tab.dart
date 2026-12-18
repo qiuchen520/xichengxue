@@ -38,9 +38,15 @@ class _BodyTabState extends State<BodyTab> {
   }
 
   void _jumpTo(String blockId) {
-    setState(() => _highlight = blockId);
+    final state = context.read<AppState>();
+    final p = state.projectById(widget.projectId);
+    final b = p?.blockById(blockId);
+    setState(() {
+      _highlight = blockId;
+      if (b != null) _chapterId = b.chapterId;
+    });
     _highlightTimer?.cancel();
-    _highlightTimer = Timer(const Duration(milliseconds: 1800), () {
+    _highlightTimer = Timer(const Duration(milliseconds: 2000), () {
       if (mounted) setState(() => _highlight = null);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
