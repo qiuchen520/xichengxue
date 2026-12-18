@@ -1038,7 +1038,7 @@ class TrashRecord {
 // 素材 / 引用 / 记忆 / 计划 / 卡片
 // ---------------------------------------------------------------------------
 
-class Material {
+class MaterialItem {
   String id;
   String category; // poem | quote | case | data | image
   String title;
@@ -1048,7 +1048,7 @@ class Material {
   bool verified;
   DateTime createdAt;
 
-  Material({
+  MaterialItem({
     required this.id,
     this.category = 'case',
     required this.title,
@@ -1059,7 +1059,7 @@ class Material {
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
-  factory Material.fromJson(Map<String, dynamic> j) => Material(
+  factory MaterialItem.fromJson(Map<String, dynamic> j) => MaterialItem(
         id: jStr(j['id']),
         category: jStr(j['category'], 'case'),
         title: jStr(j['title']),
@@ -1081,7 +1081,7 @@ class Material {
         'createdAt': createdAt.toIso8601String(),
       };
 
-  Material copy() => Material.fromJson(toJson());
+  MaterialItem copy() => MaterialItem.fromJson(toJson());
 }
 
 String materialCategoryLabel(String c) => switch (c) {
@@ -1853,7 +1853,7 @@ class Project {
   List<Annotation> annotations;
   List<RevisionProposal> proposals;
   List<RevisionSnapshot> snapshots;
-  List<Material> materials;
+  List<MaterialItem> materials;
   List<Citation> citations;
   List<MemorySummary> memories;
   List<PlanItem> planItems;
@@ -1890,7 +1890,7 @@ class Project {
     List<Annotation>? annotations,
     List<RevisionProposal>? proposals,
     List<RevisionSnapshot>? snapshots,
-    List<Material>? materials,
+    List<MaterialItem>? materials,
     List<Citation>? citations,
     List<MemorySummary>? memories,
     List<PlanItem>? planItems,
@@ -1953,7 +1953,7 @@ class Project {
         annotations: jList(j['annotations']).map(Annotation.fromJson).toList(),
         proposals: jList(j['proposals']).map(RevisionProposal.fromJson).toList(),
         snapshots: jList(j['snapshots']).map(RevisionSnapshot.fromJson).toList(),
-        materials: jList(j['materials']).map(Material.fromJson).toList(),
+        materials: jList(j['materials']).map(MaterialItem.fromJson).toList(),
         citations: jList(j['citations']).map(Citation.fromJson).toList(),
         memories: jList(j['memories']).map(MemorySummary.fromJson).toList(),
         planItems: jList(j['planItems']).map(PlanItem.fromJson).toList(),

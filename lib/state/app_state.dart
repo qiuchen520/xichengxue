@@ -1776,7 +1776,7 @@ class AppState extends ChangeNotifier {
   // 素材 / 引用
   // -------------------------------------------------------------------------
 
-  Material addMaterial(
+  MaterialItem addMaterial(
     String projectId, {
     String category = 'case',
     required String title,
@@ -1786,7 +1786,7 @@ class AppState extends ChangeNotifier {
     bool verified = true,
   }) {
     final p = projectById(projectId);
-    final m = Material(
+    final m = MaterialItem(
       id: newId('mat'),
       category: category,
       title: title.trim().isEmpty ? '未命名素材' : title.trim(),
@@ -1803,7 +1803,7 @@ class AppState extends ChangeNotifier {
     return m;
   }
 
-  void updateMaterial(String projectId, Material material) {
+  void updateMaterial(String projectId, MaterialItem material) {
     final p = projectById(projectId);
     if (p == null) return;
     final idx = p.materials.indexWhere((m) => m.id == material.id);
@@ -3696,7 +3696,7 @@ class AppState extends ChangeNotifier {
       case TrashKind.material:
         final p = projectById(rec.projectId);
         if (p != null && payload['material'] != null) {
-          final m = Material.fromJson(jMap(payload['material']));
+          final m = MaterialItem.fromJson(jMap(payload['material']));
           if (!p.materials.any((x) => x.id == m.id)) {
             p.materials.insert(0, m);
             p.updatedAt = DateTime.now();

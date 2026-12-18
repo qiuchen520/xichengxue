@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../models/models.dart';
 import '../services/import_export.dart';
+import '../services/diff.dart';
 import '../services/save_file.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
@@ -1536,7 +1537,7 @@ class _MaterialPreviewDialog extends StatelessWidget {
     required this.materialId,
   });
 
-  String _fitReason(Project p, Material m) {
+  String _fitReason(Project p, MaterialItem m) {
     final topic = p.requirement.topic.trim();
     final text = '${m.title} ${m.content} ${m.note}';
     final reasons = <String>[];

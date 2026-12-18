@@ -938,7 +938,7 @@ ${_renderBlocks(project)}
 
   Future<MaterialFitResult> materialFit({
     required Project project,
-    required Material material,
+    required MaterialItem material,
     String context = '',
     CancelToken? cancel,
   }) async {

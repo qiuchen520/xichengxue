@@ -142,9 +142,9 @@ class _RadarPainter extends CustomPainter {
               ),
             ),
           ],
-          textAlign: TextAlign.center,
         ),
         textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
       )..layout();
       tp.paint(
         canvas,

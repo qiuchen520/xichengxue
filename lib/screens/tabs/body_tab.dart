@@ -61,7 +61,6 @@ class _BodyTabState extends State<BodyTab> {
   }
 
   Future<void> _showChapterSheet(Project p) async {
-    final state = context.read<AppState>();
     await showAppSheet<void>(
       context,
       title: '章节管理',

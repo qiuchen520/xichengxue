@@ -277,7 +277,6 @@ class _BlockEditorSheetState extends State<_BlockEditorSheet> {
   }
 
   Future<void> _annotate() async {
-    final state = context.read<AppState>();
     final sel = _selectedText();
     final ok = await showAddAnnotationDialog(
       context,

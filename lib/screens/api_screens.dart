@@ -886,11 +886,12 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
         ),
       );
     }
-    var providerId = _providerId;
-    if (providerId == null || !providers.any((p) => p.id == providerId)) {
-      providerId = providers.first.id;
-      _providerId = providerId;
+    String? selected = _providerId;
+    if (selected == null || !providers.any((p) => p.id == selected)) {
+      selected = providers.first.id;
+      _providerId = selected;
     }
+    final String providerId = selected;
     final cfg = providers.firstWhere((p) => p.id == providerId);
     final all = state.modelsForProvider(providerId);
     final newKeys = state.newModelKeysByProvider[providerId] ?? <String>{};
@@ -1804,7 +1805,7 @@ class CostStatsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '费用按模型名关键词粗略估算（如 deepseek 约 $0.27/$1.10 每百万 token），仅供预算提醒参考；实际以厂商账单为准。',
+                  '费用按模型名关键词粗略估算（如 deepseek 约 \$0.27/\$1.10 每百万 token），仅供预算提醒参考；实际以厂商账单为准。',
                   style: TextStyle(fontSize: 11, color: pal.muted, height: 1.45),
                 ),
               ],
