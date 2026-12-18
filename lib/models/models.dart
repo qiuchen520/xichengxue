@@ -1862,7 +1862,10 @@ class Project {
   List<TimelineEvent> timeline;
   List<CheckIssue> issues;
   List<ChecklistItem> checklist;
+  Map<String, dynamic> checkStats;
+  String checkSummary;
   Map<String, double> radar;
+  String radarComment;
   List<ReaderFeedback> readerFeedback;
   List<String> selectedSkillIds;
   SkillParams skillParams;
@@ -1896,7 +1899,10 @@ class Project {
     List<TimelineEvent>? timeline,
     List<CheckIssue>? issues,
     List<ChecklistItem>? checklist,
+    Map<String, dynamic>? checkStats,
+    this.checkSummary = '',
     Map<String, double>? radar,
+    this.radarComment = '',
     List<ReaderFeedback>? readerFeedback,
     List<String>? selectedSkillIds,
     SkillParams? skillParams,
@@ -1924,6 +1930,7 @@ class Project {
         timeline = timeline ?? [],
         issues = issues ?? [],
         checklist = checklist ?? [],
+        checkStats = checkStats ?? <String, dynamic>{},
         radar = radar ?? <String, double>{},
         readerFeedback = readerFeedback ?? [],
         selectedSkillIds = selectedSkillIds ?? [],
@@ -1956,7 +1963,10 @@ class Project {
         timeline: jList(j['timeline']).map(TimelineEvent.fromJson).toList(),
         issues: jList(j['issues']).map(CheckIssue.fromJson).toList(),
         checklist: jList(j['checklist']).map(ChecklistItem.fromJson).toList(),
+        checkStats: jMap(j['checkStats']),
+        checkSummary: jStr(j['checkSummary']),
         radar: jMap(j['radar']).map((k, v) => MapEntry(k, jDouble(v))),
+        radarComment: jStr(j['radarComment']),
         readerFeedback:
             jList(j['readerFeedback']).map(ReaderFeedback.fromJson).toList(),
         selectedSkillIds: jStrs(j['selectedSkillIds']),
@@ -1992,7 +2002,10 @@ class Project {
         'timeline': timeline.map((e) => e.toJson()).toList(),
         'issues': issues.map((e) => e.toJson()).toList(),
         'checklist': checklist.map((e) => e.toJson()).toList(),
+        'checkStats': checkStats,
+        'checkSummary': checkSummary,
         'radar': radar,
+        'radarComment': radarComment,
         'readerFeedback': readerFeedback.map((e) => e.toJson()).toList(),
         'selectedSkillIds': selectedSkillIds,
         'skillParams': skillParams.toJson(),

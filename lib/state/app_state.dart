@@ -1,0 +1,3959 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/models.dart';
+import '../services/ai_client.dart';
+import '../services/ai_tasks.dart';
+import '../services/checkers.dart';
+import '../services/diff.dart';
+import '../services/import_export.dart';
+import '../services/key_store.dart';
+import '../services/templates.dart';
+
+/// 队列任务状态。
+enum QueueStatus { queued, running, success, failed, cancelled }
+
+extension QueueStatusX on QueueStatus {
+  String get label => switch (this) {
+        QueueStatus.queued => '排队中',
+        QueueStatus.running => '进行中',
+        QueueStatus.success => '已完成',
+        QueueStatus.failed => '失败',
+        QueueStatus.cancelled => '已取消',
+      };
+}
+
+/// 任务队列项（运行时状态，不持久化）。
+class TaskQueueItem {
+  final String id;
+  final AiTask task;
+  final String title;
+  final String projectId;
+  QueueStatus status;
+  String error;
+  AiErrorKind errorKind;
+  DateTime createdAt;
+  DateTime? finishedAt;
+
+  TaskQueueItem({
+    required this.id,
+    required this.task,
+    required this.title,
+    this.projectId = '',
+    this.status = QueueStatus.queued,
+    this.error = '',
+    this.errorKind = AiErrorKind.none,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  bool get active =>
+      status == QueueStatus.queued || status == QueueStatus.running;
+}
+
+/// 拉取模型的结果摘要（供模型管理页显示失败原因与缓存状态）。
+class FetchOutcome {
+  final bool ok;
+  final String providerId;
+  final int fetchedCount;
+  final int newCount;
+  final int cachedCount;
+  final int manualCount;
+  final AiErrorKind errorKind;
+  final int httpStatus;
+  final String message;
+  final bool usedCache;
+
+  const FetchOutcome({
+    required this.ok,
+    required this.providerId,
+    this.fetchedCount = 0,
+    this.newCount = 0,
+    this.cachedCount = 0,
+    this.manualCount = 0,
+    this.errorKind = AiErrorKind.none,
+    this.httpStatus = 0,
+    this.message = '',
+    this.usedCache = false,
+  });
+}
+
+class AppState extends ChangeNotifier {
+  static const String _dataKey = 'xcx_data_v1';
+
+  AppData data = AppData();
+  final KeyStore _keyStore;
+  final bool _persist;
+  final Map<String, String> _apiKeys = {};
+  late final AiClient ai;
+  late final AiTasks tasks;
+
+  SharedPreferences? _prefs;
+  Timer? _saveTimer;
+  bool _dirty = false;
+  bool _initialized = false;
+
+  final List<TaskQueueItem> queue = [];
+  final Map<String, CancelToken> _tokens = {};
+  final Map<String, void Function()> _retryFns = {};
+  Future<void> _chain = Future<void>.value();
+
+  final StreamController<String> _toastController =
+      StreamController<String>.broadcast();
+  Stream<String> get toasts => _toastController.stream;
+
+  final Map<String, ConnResult> connResults = {};
+
+  AppState({KeyStore? keyStore, bool persist = true})
+      : _keyStore = keyStore ?? SecureKeyStore(),
+        _persist = persist {
+    ai = AiClient(
+      getData: () => data,
+      getApiKey: (id) => _apiKeys[id],
+      onUsage: _onUsage,
+      onLog: _onLog,
+    );
+    tasks = AiTasks(ai);
+  }
+
+  bool get initialized => _initialized;
+
+  // -------------------------------------------------------------------------
+  // 初始化 / 持久化
+  // -------------------------------------------------------------------------
+
+  AppData _seed() {
+    return AppData(
+      settings: AppSettings(),
+      skills: builtinSkills(),
+      skillPresets: builtinSkillPresets(),
+      requirementTemplates: builtinRequirementTemplates(),
+      styleProfiles: builtinStyleProfiles(),
+      routes: defaultTaskRoutes(),
+    );
+  }
+
+  void _ensureDefaults() {
+    if (data.skills.isEmpty) data.skills = builtinSkills();
+    if (data.skillPresets.isEmpty) data.skillPresets = builtinSkillPresets();
+    if (data.requirementTemplates.isEmpty) {
+      data.requirementTemplates = builtinRequirementTemplates();
+    }
+    if (data.styleProfiles.isEmpty) {
+      data.styleProfiles = builtinStyleProfiles();
+    }
+    final defaults = defaultTaskRoutes();
+    for (final d in defaults) {
+      if (!data.routes.any((r) => r.task == d.task)) data.routes.add(d);
+    }
+  }
+
+  Future<void> init() async {
+    try {
+      _prefs = await SharedPreferences.getInstance();
+      final raw = _prefs?.getString(_dataKey);
+      if (raw != null && raw.isNotEmpty) {
+        data = AppData.fromJson(jMap(jsonDecode(raw)));
+      } else {
+        data = _seed();
+      }
+    } catch (_) {
+      data = _seed();
+    }
+    _ensureDefaults();
+    for (final p in data.providers) {
+      try {
+        final k = await _keyStore.read(p.id);
+        if (k != null && k.isNotEmpty) _apiKeys[p.id] = k;
+      } catch (_) {}
+    }
+    _autoCleanTrash();
+    _initialized = true;
+    notifyListeners();
+  }
+
+  void _save() {
+    _dirty = true;
+    if (!_persist) return;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 350), () {
+      _flush();
+    });
+  }
+
+  Future<void> _flush() async {
+    if (!_dirty || _prefs == null) return;
+    _dirty = false;
+    try {
+      await _prefs!.setString(_dataKey, jsonEncode(data.toJson()));
+    } catch (_) {}
+  }
+
+  Future<void> flush() async {
+    _saveTimer?.cancel();
+    await _flush();
+  }
+
+  @override
+  void dispose() {
+    _saveTimer?.cancel();
+    _flush();
+    _toastController.close();
+    super.dispose();
+  }
+
+  void _changed() {
+    _save();
+    notifyListeners();
+  }
+
+  void toast(String msg) {
+    if (!_toastController.isClosed) _toastController.add(msg);
+  }
+
+  void _onUsage(UsageRecord record) {
+    data.usage.add(record);
+    if (data.usage.length > 1500) {
+      data.usage.removeRange(0, data.usage.length - 1500);
+    }
+    _save();
+    notifyListeners();
+  }
+
+  void _onLog(RequestLog log) {
+    data.logs.insert(0, log);
+    if (data.logs.length > 100) data.logs.removeRange(100, data.logs.length);
+    _save();
+  }
+
+  String _ex(String text, [int n = 16]) {
+    final t = text.replaceAll('\n', ' ').trim();
+    return t.length <= n ? t : '${t.substring(0, n)}…';
+  }
+
+  // -------------------------------------------------------------------------
+  // 查询辅助
+  // -------------------------------------------------------------------------
+
+  Project? projectById(String id) {
+    for (final p in data.projects) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  List<Project> get sortedProjects {
+    final list = List<Project>.of(data.projects);
+    list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return list;
+  }
+
+  ProviderConfig? providerById(String id) {
+    for (final p in data.providers) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  ModelInfo? modelByKey(String key) {
+    for (final m in data.models) {
+      if (m.key == key) return m;
+    }
+    return null;
+  }
+
+  List<ModelInfo> modelsForProvider(String providerId) =>
+      data.models.where((m) => m.providerId == providerId).toList();
+
+  DateTime? lastFetchedAt(String providerId) {
+    DateTime? latest;
+    for (final m in data.models) {
+      if (m.providerId != providerId) continue;
+      final t = m.lastFetchedAt;
+      if (t != null && (latest == null || t.isAfter(latest))) latest = t;
+    }
+    return latest;
+  }
+
+  String? apiKeyOf(String providerId) => _apiKeys[providerId];
+
+  bool hasApiKey(String providerId) =>
+      (_apiKeys[providerId] ?? '').trim().isNotEmpty;
+
+  TaskRoute routeFor(AiTask task) {
+    for (final r in data.routes) {
+      if (r.task == task) return r;
+    }
+    return defaultTaskRoutes().firstWhere((r) => r.task == task);
+  }
+
+  double get monthSpend {
+    final now = DateTime.now();
+    var sum = 0.0;
+    for (final u in data.usage) {
+      if (u.createdAt.year == now.year && u.createdAt.month == now.month) {
+        sum += u.costUsd;
+      }
+    }
+    return sum;
+  }
+
+  int get monthTokens {
+    final now = DateTime.now();
+    var sum = 0;
+    for (final u in data.usage) {
+      if (u.createdAt.year == now.year && u.createdAt.month == now.month) {
+        sum += u.totalTokens;
+      }
+    }
+    return sum;
+  }
+
+  bool get overBudget =>
+      data.settings.monthlyBudgetUsd > 0 &&
+      monthSpend > data.settings.monthlyBudgetUsd;
+
+  Map<String, double> get spendByProject {
+    final map = <String, double>{};
+    for (final u in data.usage) {
+      final key = u.projectId.isEmpty ? '未关联项目' : u.projectId;
+      map[key] = (map[key] ?? 0) + u.costUsd;
+    }
+    return map;
+  }
+
+  Map<String, double> get spendByTask {
+    final map = <String, double>{};
+    for (final u in data.usage) {
+      map[u.task.label] = (map[u.task.label] ?? 0) + u.costUsd;
+    }
+    return map;
+  }
+
+  // -------------------------------------------------------------------------
+  // 文档（项目）
+  // -------------------------------------------------------------------------
+
+  Project createProject({
+    String title = '',
+    WritingRequirement? requirement,
+    bool createDefaultChapter = true,
+  }) {
+    final req = requirement ?? WritingRequirement();
+    final name = title.trim().isNotEmpty
+        ? title.trim()
+        : (req.topic.trim().isNotEmpty ? req.topic.trim() : '未命名文档');
+    final p = Project(id: newId('proj'), title: name, requirement: req);
+    if (createDefaultChapter) {
+      p.chapters.add(Chapter(id: newId('ch'), title: '正文', order: 0));
+    }
+    data.projects.insert(0, p);
+    _changed();
+    return p;
+  }
+
+  Project createProjectFromBlocks(
+      String title, List<ImportedBlock> blocks) {
+    final p = createProject(title: title, createDefaultChapter: false);
+    final ch = Chapter(id: newId('ch'), title: '正文', order: 0);
+    p.chapters.add(ch);
+    var order = 0;
+    for (final b in blocks) {
+      if (b.text.trim().isEmpty) continue;
+      p.blocks.add(Block(
+        id: newId('blk'),
+        chapterId: ch.id,
+        type: b.type,
+        text: b.text.trim(),
+        order: order++,
+        source: 'import',
+        tag: b.type == BlockType.heading ? '标题' : '',
+      ));
+    }
+    p.stage = Stage.body;
+    p.updatedAt = DateTime.now();
+    _changed();
+    return p;
+  }
+
+  void renameProject(String id, String title) {
+    final p = projectById(id);
+    if (p == null) return;
+    final t = title.trim();
+    if (t.isEmpty) return;
+    p.title = t;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void updateRequirement(String projectId, WritingRequirement req) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.requirement = req;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void setStage(String projectId, Stage stage) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.stage = stage;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deleteProject(String id) {
+    final idx = data.projects.indexWhere((p) => p.id == id);
+    if (idx < 0) return null;
+    final p = data.projects.removeAt(idx);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.document,
+      title: p.title,
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: p.toJson(),
+      note: '文档「${p.title}」共 ${p.blocks.length} 个正文块',
+    );
+    data.trash.insert(0, rec);
+    _changed();
+    return rec.id;
+  }
+
+  // -------------------------------------------------------------------------
+  // 写作要求 / 审题
+  // -------------------------------------------------------------------------
+
+  RequirementTemplate addRequirementTemplate(
+      String name, WritingRequirement req) {
+    final tpl = RequirementTemplate(
+      id: newId('tpl'),
+      name: name.trim().isEmpty ? '我的模板' : name.trim(),
+      requirement: req.copy(),
+    );
+    data.requirementTemplates.add(tpl);
+    _changed();
+    return tpl;
+  }
+
+  String? deleteRequirementTemplate(String id) {
+    final tpl = data.requirementTemplates.where((t) => t.id == id).toList();
+    if (tpl.isEmpty || tpl.first.builtIn) return null;
+    final idx = data.requirementTemplates.indexOf(tpl.first);
+    data.requirementTemplates.removeAt(idx);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.requirementTemplate,
+      title: tpl.first.name,
+      payload: {'template': tpl.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    _changed();
+    return rec.id;
+  }
+
+  void applyRequirementTemplate(String projectId, String templateId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final tpls = data.requirementTemplates.where((t) => t.id == templateId);
+    if (tpls.isEmpty) return;
+    p.requirement = tpls.first.requirement.copy();
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已套用模板：${tpls.first.name}');
+  }
+
+  void setClarifyAnswer(String projectId, String question, String answer) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.clarifyAnswers[question] = answer;
+    _changed();
+  }
+
+  Future<void> generateClarify(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    await runTask<void>(
+      task: AiTask.clarify,
+      title: '审题澄清',
+      projectId: projectId,
+      work: (cancel) async {
+        final p = projectById(projectId);
+        if (p == null) return;
+        final result = await tasks.clarify(p, cancel: cancel);
+        p.clarifyQuestions = result.questions;
+        p.clarifyAnswers = {};
+        p.updatedAt = DateTime.now();
+        _changed();
+        toast(result.questions.isEmpty ? 'AI 没有返回问题，可直接进入大纲' : 'AI 反问了 ${result.questions.length} 个问题，可直接回答或跳过');
+      },
+    );
+  }
+
+  void skipClarify(String projectId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.stage = Stage.outline;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  // -------------------------------------------------------------------------
+  // 章节
+  // -------------------------------------------------------------------------
+
+  Chapter addChapter(String projectId, {String title = '新章节'}) {
+    final p = projectById(projectId);
+    final order = p == null
+        ? 0
+        : p.chapters.fold<int>(-1, (m, c) => c.order > m ? c.order : m) + 1;
+    final ch = Chapter(id: newId('ch'), title: title, order: order);
+    p?.chapters.add(ch);
+    p?.updatedAt = DateTime.now();
+    _changed();
+    return ch;
+  }
+
+  void renameChapter(String projectId, String chapterId, String title) {
+    final p = projectById(projectId);
+    final ch = p?.chapterById(chapterId);
+    if (p == null || ch == null) return;
+    final t = title.trim();
+    if (t.isNotEmpty) ch.title = t;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void reorderChapters(String projectId, int oldIndex, int newIndex) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.chapters.toList()..sort((a, b) => a.order.compareTo(b.order));
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    var target = newIndex;
+    if (target < 0) target = 0;
+    if (target >= list.length) target = list.length - 1;
+    final item = list.removeAt(oldIndex);
+    list.insert(target, item);
+    for (var i = 0; i < list.length; i++) {
+      list[i].order = i;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deleteChapter(String projectId, String chapterId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    if (p.chapters.length <= 1) {
+      toast('至少保留一个章节');
+      return null;
+    }
+    final idx = p.chapters.indexWhere((c) => c.id == chapterId);
+    if (idx < 0) return null;
+    final ch = p.chapters.removeAt(idx);
+    final blocks =
+        p.blocks.where((b) => b.chapterId == chapterId).toList();
+    p.blocks.removeWhere((b) => b.chapterId == chapterId);
+    _expireOrphans(p);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.chapter,
+      title: ch.title,
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {
+        'chapter': ch.toJson(),
+        'blocks': blocks.map((b) => b.toJson()).toList(),
+      },
+      note: '章节含 ${blocks.length} 个正文块${p.annotations.where((a) => blocks.any((b) => b.id == a.targetId)).isNotEmpty ? '，相关批注会保留' : ''}',
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  // -------------------------------------------------------------------------
+  // 正文块
+  // -------------------------------------------------------------------------
+
+  Block addBlock(
+    String projectId,
+    String chapterId, {
+    BlockType type = BlockType.paragraph,
+    String text = '',
+    String? afterBlockId,
+    String tag = '',
+    bool locked = false,
+    String source = 'manual',
+  }) {
+    final p = projectById(projectId);
+    final chId = (p != null && p.chapterById(chapterId) != null)
+        ? chapterId
+        : (p != null && p.chapters.isNotEmpty ? p.chapters.first.id : chapterId);
+    final block = Block(
+      id: newId('blk'),
+      chapterId: chId,
+      type: type,
+      text: text,
+      order: 0,
+      tag: tag,
+      isLocked: locked,
+      source: source,
+    );
+    if (p != null) {
+      final after = afterBlockId;
+      final siblings = p.blocksOfChapter(chId);
+      if (after != null) {
+        final target = p.blockById(after);
+        if (target != null && target.chapterId == chId) {
+          block.order = target.order + 1;
+          for (final b in siblings) {
+            if (b.order >= block.order) b.order += 1;
+          }
+        } else {
+          block.order =
+              siblings.fold<int>(-1, (m, b) => b.order > m ? b.order : m) + 1;
+        }
+      } else {
+        block.order =
+            siblings.fold<int>(-1, (m, b) => b.order > m ? b.order : m) + 1;
+      }
+      p.blocks.add(block);
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return block;
+  }
+
+  void updateBlockText(String projectId, String blockId, String text) {
+    final p = projectById(projectId);
+    final b = p?.blockById(blockId);
+    if (p == null || b == null) return;
+    if (b.isLocked) {
+      toast('该块已锁定，请先解锁再修改');
+      return;
+    }
+    if (b.text == text) return;
+    b.text = text;
+    b.updatedAt = DateTime.now();
+    if (b.source != 'material') b.source = 'manual';
+    _expireConflicting(p, blockId);
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  /// 不检查锁定、不弹提示的内部写法（用于素材插入、引用删除等）。
+  void forceBlockText(Project p, Block b, String text) {
+    b.text = text;
+    b.updatedAt = DateTime.now();
+    _expireConflicting(p, b.id);
+  }
+
+  void toggleBlockLock(String projectId, String blockId) {
+    final p = projectById(projectId);
+    final b = p?.blockById(blockId);
+    if (p == null || b == null) return;
+    b.isLocked = !b.isLocked;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void setAllBlocksLocked(String projectId, bool locked) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    for (final b in p.blocks) {
+      if (b.text.trim().isNotEmpty && b.type != BlockType.image) {
+        b.isLocked = locked;
+      }
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast(locked ? '已锁定全部正文块' : '已解锁全部正文块');
+  }
+
+  void setBlockTag(String projectId, String blockId, String tag) {
+    final p = projectById(projectId);
+    final b = p?.blockById(blockId);
+    if (p == null || b == null) return;
+    b.tag = tag.trim();
+    b.updatedAt = DateTime.now();
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void setBlockType(String projectId, String blockId, BlockType type) {
+    final p = projectById(projectId);
+    final b = p?.blockById(blockId);
+    if (p == null || b == null) return;
+    b.type = type;
+    b.updatedAt = DateTime.now();
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void reorderBlocks(
+      String projectId, String chapterId, int oldIndex, int newIndex) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.blocksOfChapter(chapterId);
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    var target = newIndex;
+    if (target < 0) target = 0;
+    if (target >= list.length) target = list.length - 1;
+    final item = list.removeAt(oldIndex);
+    list.insert(target, item);
+    for (var i = 0; i < list.length; i++) {
+      list[i].order = i;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void moveBlockToChapter(String projectId, String blockId, String chapterId) {
+    final p = projectById(projectId);
+    final b = p?.blockById(blockId);
+    if (p == null || b == null || p.chapterById(chapterId) == null) return;
+    if (b.chapterId == chapterId) return;
+    final target = p.blocksOfChapter(chapterId);
+    b.chapterId = chapterId;
+    b.order = target.fold<int>(-1, (m, x) => x.order > m ? x.order : m) + 1;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  Block? mergeBlockWithNext(String projectId, String blockId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final b = p.blockById(blockId);
+    if (b == null) return null;
+    if (b.isLocked) {
+      toast('该块已锁定，请先解锁');
+      return null;
+    }
+    final siblings = p.blocksOfChapter(b.chapterId);
+    final idx = siblings.indexWhere((x) => x.id == blockId);
+    if (idx < 0 || idx + 1 >= siblings.length) {
+      toast('后面没有可合并的块');
+      return null;
+    }
+    final next = siblings[idx + 1];
+    if (next.isLocked) {
+      toast('下一块已锁定，无法合并');
+      return null;
+    }
+    final left = b.text.trimRight();
+    final right = next.text.trim();
+    b.text = left.isEmpty ? right : (right.isEmpty ? left : '$left\n$right');
+    b.updatedAt = DateTime.now();
+    deleteBlockDirect(projectId, next.id, silent: true);
+    _expireConflicting(p, blockId);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return b;
+  }
+
+  Block? splitBlock(String projectId, String blockId, int offset) {
+    final p = projectById(projectId);
+    final b = p?.blockById(blockId);
+    if (p == null || b == null) return null;
+    if (b.isLocked) {
+      toast('该块已锁定，请先解锁');
+      return null;
+    }
+    final text = b.text;
+    if (text.trim().length < 2) {
+      toast('内容太短，无法拆分');
+      return null;
+    }
+    var off = offset;
+    if (off <= 0 || off >= text.length) {
+      off = text.length ~/ 2;
+    }
+    var before = text.substring(0, off).trimRight();
+    var after = text.substring(off).trimLeft();
+    if (before.isEmpty || after.isEmpty) {
+      before = text.substring(0, off);
+      after = text.substring(off);
+    }
+    if (before.isEmpty || after.isEmpty) {
+      toast('拆分位置无效');
+      return null;
+    }
+    final order = b.order + 1;
+    for (final other in p.blocks) {
+      if (other.chapterId == b.chapterId &&
+          other.id != b.id &&
+          other.order >= order) {
+        other.order += 1;
+      }
+    }
+    final nb = Block(
+      id: newId('blk'),
+      chapterId: b.chapterId,
+      type: BlockType.paragraph,
+      text: after,
+      order: order,
+      tag: b.tag,
+      source: b.source,
+    );
+    b.text = before;
+    b.updatedAt = DateTime.now();
+    p.blocks.add(nb);
+    _expireConflicting(p, blockId);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return nb;
+  }
+
+  String? deleteBlockDirect(String projectId, String blockId,
+      {bool silent = false}) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final b = p.blockById(blockId);
+    if (b == null) return null;
+    p.blocks.removeWhere((x) => x.id == blockId);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.block,
+      title: _ex(b.text, 20),
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'block': b.toJson()},
+      note: '删除正文块',
+    );
+    data.trash.insert(0, rec);
+    _expireOrphans(p);
+    p.updatedAt = DateTime.now();
+    _changed();
+    if (!silent) toast('已删除正文块，可在回收站恢复');
+    return rec.id;
+  }
+
+  /// 用户删除块：生成删除提案（不直接删）。
+  String? proposeDeleteBlock(String projectId, String blockId,
+      {String reason = ''}) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final b = p.blockById(blockId);
+    if (b == null) return null;
+    if (b.isLocked) {
+      toast('该块已锁定，解锁后才能删除');
+      return null;
+    }
+    if (p.proposals.any((x) =>
+        x.targetBlockId == blockId &&
+        x.kind == ProposalKind.deleteBlock &&
+        x.status == ProposalStatus.pending)) {
+      toast('这个块已有待审阅的删除提案');
+      return null;
+    }
+    final prop = RevisionProposal(
+      id: newId('prop'),
+      kind: ProposalKind.deleteBlock,
+      targetBlockId: blockId,
+      title: '删除这个块',
+      reason: reason.trim().isEmpty ? '用户请求删除该块' : reason.trim(),
+      confidence: 1.0,
+      originalText: b.text,
+      revisedText: '',
+      hunks: const [],
+    );
+    p.proposals.insert(0, prop);
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已生成删除提案，接受后才会删除');
+    return prop.id;
+  }
+
+  int proposeDeleteBlocks(String projectId, List<String> blockIds) {
+    final p = projectById(projectId);
+    if (p == null) return 0;
+    var count = 0;
+    var skippedLocked = 0;
+    for (final id in blockIds) {
+      final b = p.blockById(id);
+      if (b == null) continue;
+      if (b.isLocked) {
+        skippedLocked++;
+        continue;
+      }
+      if (p.proposals.any((x) =>
+          x.targetBlockId == id &&
+          x.kind == ProposalKind.deleteBlock &&
+          x.status == ProposalStatus.pending)) {
+        continue;
+      }
+      p.proposals.insert(
+        0,
+        RevisionProposal(
+          id: newId('prop'),
+          kind: ProposalKind.deleteBlock,
+          targetBlockId: id,
+          title: '删除这个块',
+          reason: '批量删除',
+          confidence: 1.0,
+          originalText: b.text,
+          revisedText: '',
+          hunks: const [],
+        ),
+      );
+      count++;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast(count == 0
+        ? (skippedLocked > 0 ? '选中的块都已锁定，无法生成删除提案' : '没有可删除的块')
+        : '已生成 $count 个删除提案${skippedLocked > 0 ? '（跳过 $skippedLocked 个锁定块）' : ''}');
+    return count;
+  }
+
+  // -------------------------------------------------------------------------
+  // 大纲
+  // -------------------------------------------------------------------------
+
+  OutlineItem addOutlineItem(String projectId,
+      {String text = '', String? afterId}) {
+    final p = projectById(projectId);
+    final item = OutlineItem(
+      id: newId('ol'),
+      text: text,
+      order: p == null ? 0 : p.outline.length,
+      edited: true,
+    );
+    if (p != null) {
+      var list = p.sortedOutline();
+      if (afterId != null) {
+        final idx = list.indexWhere((o) => o.id == afterId);
+        if (idx >= 0) list.insert(idx + 1, item);
+      } else {
+        list.add(item);
+      }
+      for (var i = 0; i < list.length; i++) {
+        list[i].order = i;
+      }
+      if (!p.outline.any((o) => o.id == item.id)) p.outline.add(item);
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return item;
+  }
+
+  void updateOutlineItem(
+    String projectId,
+    String itemId, {
+    String? text,
+    String? note,
+    int? estimatedWords,
+    bool? checked,
+    bool markEdited = true,
+  }) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final o = p.outline.where((x) => x.id == itemId);
+    if (o.isEmpty) return;
+    final item = o.first;
+    if (text != null) {
+      final t = text.trim();
+      if (t.isNotEmpty && t != item.text) {
+        item.text = t;
+        if (markEdited) item.edited = true;
+      }
+    }
+    if (note != null) {
+      if (note != item.note && markEdited) item.edited = true;
+      item.note = note;
+    }
+    if (estimatedWords != null) item.estimatedWords = estimatedWords;
+    if (checked != null) item.checked = checked;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void toggleOutlineChecked(String projectId, String itemId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    for (final o in p.outline) {
+      if (o.id == itemId) o.checked = !o.checked;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deleteOutlineItem(String projectId, String itemId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final o = p.outline.where((x) => x.id == itemId).toList();
+    if (o.isEmpty) return null;
+    final item = o.first;
+    p.outline.removeWhere((x) => x.id == itemId);
+    final anns = p.annotations.where((a) => a.targetId == itemId).toList();
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.outlineItem,
+      title: _ex(item.text, 20),
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'item': item.toJson()},
+      note: '该项有 ${anns.length} 条批注、预估 ${item.estimatedWords} 字；删除大纲项不会删除批注与正文',
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  List<String> batchDeleteOutlineItems(String projectId, List<String> ids) {
+    final p = projectById(projectId);
+    if (p == null) return const [];
+    final removed = <String>[];
+    for (final id in ids) {
+      final item = p.outline.where((x) => x.id == id).toList();
+      if (item.isEmpty) continue;
+      final o = item.first;
+      p.outline.removeWhere((x) => x.id == id);
+      final rec = TrashRecord(
+        id: newId('trash'),
+        kind: TrashKind.outlineItem,
+        title: _ex(o.text, 20),
+        projectId: p.id,
+        projectTitle: p.title,
+        payload: {'item': o.toJson()},
+        note: '批量删除大纲项',
+      );
+      data.trash.insert(0, rec);
+      removed.add(rec.id);
+    }
+    if (removed.isNotEmpty) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return removed;
+  }
+
+  void reorderOutline(String projectId, int oldIndex, int newIndex) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.sortedOutline();
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    var target = newIndex;
+    if (target < 0) target = 0;
+    if (target >= list.length) target = list.length - 1;
+    final item = list.removeAt(oldIndex);
+    list.insert(target, item);
+    for (var i = 0; i < list.length; i++) {
+      list[i].order = i;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void setOutlineConfirmed(String projectId, bool confirmed) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.outlineConfirmed = confirmed;
+    if (confirmed) p.stage = Stage.body;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  // -------------------------------------------------------------------------
+  // 批注
+  // -------------------------------------------------------------------------
+
+  Annotation? addAnnotation(
+    String projectId, {
+    String targetType = 'block',
+    required String targetId,
+    String quote = '',
+    required String content,
+    AnnotationType type = AnnotationType.suggestion,
+  }) {
+    final p = projectById(projectId);
+    if (p == null || content.trim().isEmpty) return null;
+    final a = Annotation(
+      id: newId('ann'),
+      targetType: targetType,
+      targetId: targetId,
+      quote: quote,
+      content: content.trim(),
+      type: type,
+    );
+    p.annotations.insert(0, a);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return a;
+  }
+
+  String? deleteAnnotation(String projectId, String annotationId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.annotations.where((a) => a.id == annotationId).toList();
+    if (list.isEmpty) return null;
+    final a = list.first;
+    p.annotations.removeWhere((x) => x.id == annotationId);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.annotation,
+      title: _ex(a.content, 20),
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'annotation': a.toJson()},
+      note: '删除批注',
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  void setAnnotationStatus(
+      String projectId, String annotationId, AnnotationStatus status) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    for (final a in p.annotations) {
+      if (a.id == annotationId) a.status = status;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void addAnnotationReply(String projectId, String annotationId, String text,
+      {String author = 'user'}) {
+    final p = projectById(projectId);
+    if (p == null || text.trim().isEmpty) return;
+    for (final a in p.annotations) {
+      if (a.id == annotationId) {
+        a.replies.add(AnnotationReply(
+            id: newId('rep'), author: author, text: text.trim()));
+      }
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void convertAnnotationToPlan(String projectId, String annotationId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.annotations.where((a) => a.id == annotationId).toList();
+    if (list.isEmpty) return;
+    final a = list.first;
+    if (p.planItems.any((x) => x.annotationId == annotationId)) {
+      toast('这条批注已经转成待办了');
+      return;
+    }
+    p.planItems.insert(
+      0,
+      PlanItem(
+        id: newId('plan'),
+        priority: a.type == AnnotationType.mustFix
+            ? Priority.must
+            : Priority.should,
+        text: a.content,
+        blockId: a.targetType == 'block' ? a.targetId : '',
+        source: 'annotation',
+        annotationId: annotationId,
+      ),
+    );
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已转为待办');
+  }
+
+  Future<void> askAnnotationAi(String projectId, String annotationId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final anns = p0.annotations.where((a) => a.id == annotationId).toList();
+    if (anns.isEmpty) return;
+    await runTask<void>(
+      task: AiTask.annotationReply,
+      title: '批注整改：${_ex(anns.first.content, 12)}',
+      projectId: projectId,
+      work: (cancel) async {
+        final p = projectById(projectId);
+        if (p == null) return;
+        final list = p.annotations.where((a) => a.id == annotationId).toList();
+        if (list.isEmpty) return;
+        final a = list.first;
+        Block? block;
+        if (a.targetType == 'block') block = p.blockById(a.targetId);
+        final draft = await tasks.annotationReply(
+          project: p,
+          annotation: a,
+          block: block,
+          context: buildContext(p, forBlockId: a.targetId),
+          cancel: cancel,
+        );
+        if (draft.reply.trim().isNotEmpty) {
+          a.replies.add(AnnotationReply(
+              id: newId('rep'), author: 'ai', text: draft.reply.trim()));
+        }
+        final revised = draft.revisedText.trim();
+        if (revised.isNotEmpty &&
+            block != null &&
+            revised != block.text.trim()) {
+          if (block.isLocked) {
+            toast('该块已锁定，仅保留 AI 回复，未生成提案');
+          } else {
+            p.proposals.insert(
+              0,
+              RevisionProposal(
+                id: newId('prop'),
+                kind: ProposalKind.annotationFix,
+                targetBlockId: block.id,
+                title: draft.title,
+                reason: draft.reason,
+                confidence: draft.confidence,
+                originalText: block.text,
+                revisedText: revised,
+                hunks: buildHunks(block.text, revised, idPrefix: 'h'),
+                annotationId: a.id,
+                tokens: draft.meta.totalTokens,
+                costUsd: draft.meta.costUsd,
+                lockOnAccept: p.skillParams.lockBlocks,
+              ),
+            );
+            toast('AI 已回复并生成修订提案');
+          }
+        } else {
+          toast('AI 已回复批注（未生成提案）');
+        }
+        p.updatedAt = DateTime.now();
+        _changed();
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // 修订提案
+  // -------------------------------------------------------------------------
+
+  void _expireConflicting(Project p, String blockId) {
+    for (final prop in p.proposals) {
+      if (prop.status != ProposalStatus.pending) continue;
+      // 删除提案不依赖原文内容，只在目标块消失时过期（见 _expireOrphans）
+      if (prop.kind == ProposalKind.deleteBlock) continue;
+      if (blockId.isNotEmpty && prop.targetBlockId != blockId) continue;
+      final b = p.blockById(prop.targetBlockId);
+      if (b == null || b.text != prop.originalText) {
+        prop.status = ProposalStatus.expired;
+      }
+    }
+  }
+
+  /// 目标块消失或变化后，把失效的待审阅提案标记为过期。
+  void _expireOrphans(Project p) {
+    for (final prop in p.proposals) {
+      if (prop.status != ProposalStatus.pending) continue;
+      final b = p.blockById(prop.targetBlockId);
+      if (b == null) {
+        prop.status = ProposalStatus.expired;
+        continue;
+      }
+      if (prop.kind != ProposalKind.deleteBlock && b.text != prop.originalText) {
+        prop.status = ProposalStatus.expired;
+      }
+    }
+  }
+
+  RevisionProposal? proposalById(String projectId, String proposalId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    for (final x in p.proposals) {
+      if (x.id == proposalId) return x;
+    }
+    return null;
+  }
+
+  /// 应用提案。acceptedHunkIds 为 null 表示全部接受。
+  /// 返回 null 表示成功，否则返回错误提示。
+  String? applyProposal(String projectId, String proposalId,
+      {Set<String>? acceptedHunkIds}) {
+    final p = projectById(projectId);
+    if (p == null) return '项目不存在';
+    final prop = proposalById(projectId, proposalId);
+    if (prop == null) return '提案不存在';
+    if (prop.status != ProposalStatus.pending) return '这个提案已经处理过了';
+
+    final block = p.blockById(prop.targetBlockId);
+
+    // 删除块提案
+    if (prop.kind == ProposalKind.deleteBlock) {
+      if (block == null) {
+        prop.status = ProposalStatus.expired;
+        _changed();
+        return '目标块已不存在，提案已过期';
+      }
+      if (block.isLocked) return '目标块已锁定，解锁后才能删除';
+      _snapshot(p, '删除块前：${_ex(block.text, 12)}', 'beforeAccept');
+      deleteBlockDirect(projectId, block.id, silent: true);
+      prop.status = ProposalStatus.accepted;
+      prop.hunks = [];
+      p.updatedAt = DateTime.now();
+      _changed();
+      return null;
+    }
+
+    if (block == null) {
+      prop.status = ProposalStatus.expired;
+      _changed();
+      return '目标块已不存在，提案已过期，请重新生成';
+    }
+    if (block.isLocked) return '目标块已锁定，解锁后才能应用修改';
+    if (block.text != prop.originalText) {
+      prop.status = ProposalStatus.expired;
+      _changed();
+      return '此块已变化，提案已过期，请重新生成';
+    }
+    if (prop.hunks.isEmpty) {
+      prop.status = ProposalStatus.rejected;
+      _changed();
+      return '提案没有可应用的修改';
+    }
+
+    final accepted = <String>{};
+    for (final h in prop.hunks) {
+      final take = acceptedHunkIds == null || acceptedHunkIds.contains(h.id);
+      if (take) accepted.add(h.id);
+      h.state = take ? HunkState.accepted : HunkState.rejected;
+    }
+    if (accepted.isEmpty) {
+      prop.status = ProposalStatus.rejected;
+      p.updatedAt = DateTime.now();
+      _changed();
+      return '未选择任何修改，提案已拒绝';
+    }
+
+    final newText = applyHunks(prop.originalText, prop.hunks, accepted);
+    _snapshot(p, '接受提案前：${prop.title.isEmpty ? prop.kind.label : prop.title}',
+        'beforeAccept');
+    block.text = newText;
+    block.updatedAt = DateTime.now();
+    block.source = 'ai';
+    block.verified = true;
+    if (prop.lockOnAccept) block.isLocked = true;
+    if (prop.annotationId.isNotEmpty) {
+      for (final a in p.annotations) {
+        if (a.id == prop.annotationId) a.status = AnnotationStatus.resolved;
+      }
+    }
+    if (accepted.length == prop.hunks.length) {
+      prop.status = ProposalStatus.accepted;
+    } else {
+      prop.status = ProposalStatus.partial;
+    }
+    _expireConflicting(p, block.id);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return null;
+  }
+
+  void rejectProposal(String projectId, String proposalId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final prop = proposalById(projectId, proposalId);
+    if (prop == null || prop.status != ProposalStatus.pending) return;
+    prop.status = ProposalStatus.rejected;
+    for (final h in prop.hunks) {
+      h.state = HunkState.rejected;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void editProposalText(String projectId, String proposalId, String newText) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final prop = proposalById(projectId, proposalId);
+    if (prop == null) return;
+    final t = newText.trim();
+    if (t.isEmpty) {
+      toast('提案内容不能为空');
+      return;
+    }
+    if (t == prop.originalText.trim()) {
+      toast('修改后与原文相同');
+      return;
+    }
+    prop.revisedText = t;
+    prop.hunks = buildHunks(prop.originalText, t, idPrefix: 'h');
+    prop.status = ProposalStatus.pending;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deleteProposal(String projectId, String proposalId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.proposals.where((x) => x.id == proposalId).toList();
+    if (list.isEmpty) return null;
+    final prop = list.first;
+    p.proposals.removeWhere((x) => x.id == proposalId);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.proposal,
+      title: _ex(prop.title.isEmpty ? prop.kind.label : prop.title, 20),
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'proposal': prop.toJson()},
+      note: '删除提案',
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  /// 拒绝并说明怎么改：拒绝旧提案，并用补充说明重新生成。
+  Future<void> rejectAndRevise(
+      String projectId, String proposalId, String instruction) async {
+    final prop = proposalById(projectId, proposalId);
+    if (prop == null) return;
+    final blockId = prop.targetBlockId;
+    final kind = prop.kind;
+    final reason = prop.reason;
+    rejectProposal(projectId, proposalId);
+    if (kind == ProposalKind.deleteBlock || blockId.isEmpty) return;
+    final ins = instruction.trim().isEmpty
+        ? '上一次方案被拒绝，请换一个更合适的改法。'
+        : '上一次方案被拒绝，原因/补充要求：${instruction.trim()}。请按这个要求重新修改。';
+    await reviseBlockAction(projectId, blockId,
+        kind: kind, instruction: '$ins（上次思路：$reason）');
+  }
+
+  Future<void> regenerateProposal(String projectId, String proposalId) async {
+    final prop = proposalById(projectId, proposalId);
+    if (prop == null) return;
+    if (prop.kind == ProposalKind.deleteBlock) {
+      rejectProposal(projectId, proposalId);
+      proposeDeleteBlock(projectId, prop.targetBlockId);
+      return;
+    }
+    final blockId = prop.targetBlockId;
+    final kind = prop.kind;
+    final oldReason = prop.reason;
+    rejectProposal(projectId, proposalId);
+    await reviseBlockAction(projectId, blockId,
+        kind: kind,
+        instruction: '请重新生成一个新的修改方案（不要与上一次相同；上一次思路：$oldReason）');
+  }
+
+  // -------------------------------------------------------------------------
+  // 快照（版本）
+  // -------------------------------------------------------------------------
+
+  RevisionSnapshot? _snapshot(Project p, String title, String trigger,
+      {String note = ''}) {
+    final snap = RevisionSnapshot(
+      id: newId('snap'),
+      title: title,
+      note: note,
+      trigger: trigger,
+      doc: p.captureDoc(),
+    );
+    p.snapshots.insert(0, snap);
+    // 只裁剪自动快照，保留用户手动命名的快照
+    final keep = data.settings.keepRecentSnapshots;
+    if (keep > 0) {
+      var autoCount = 0;
+      final toRemove = <RevisionSnapshot>[];
+      for (final s in p.snapshots) {
+        if (s.trigger == 'manual') continue;
+        autoCount++;
+        if (autoCount > keep) toRemove.add(s);
+      }
+      p.snapshots.removeWhere(toRemove.contains);
+    }
+    return snap;
+  }
+
+  void createSnapshot(String projectId, {String title = ''}) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    _snapshot(
+      p,
+      title.trim().isEmpty
+          ? '手动快照 · ${_fmtTime(DateTime.now())}'
+          : title.trim(),
+      'manual',
+    );
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已保存快照');
+  }
+
+  String _fmtTime(DateTime t) =>
+      '${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')} ${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  void renameSnapshot(String projectId, String snapshotId, String title) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final s = p.snapshotById(snapshotId);
+    if (s == null) return;
+    final t = title.trim();
+    if (t.isNotEmpty) s.title = t;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deleteSnapshot(String projectId, String snapshotId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.snapshots.where((s) => s.id == snapshotId).toList();
+    if (list.isEmpty) return null;
+    final s = list.first;
+    p.snapshots.removeWhere((x) => x.id == snapshotId);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.snapshot,
+      title: s.title,
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'snapshot': s.toJson()},
+      note: '快照删除后可在回收站恢复；彻底删除后不可恢复',
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  void restoreSnapshot(String projectId, String snapshotId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final s = p.snapshotById(snapshotId);
+    if (s == null) return;
+    _snapshot(p, '恢复快照「${s.title}」前', 'beforeAccept');
+    _applyDocSnapshot(p, s.doc);
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已恢复到快照「${s.title}」');
+  }
+
+  void _applyDocSnapshot(Project p, DocSnapshot doc) {
+    p.chapters = doc.chapters.map((e) => e.copy()).toList();
+    p.blocks = doc.blocks.map((e) => e.copy()).toList();
+    p.outline = doc.outline.map((e) => e.copy()).toList();
+    p.annotations = doc.annotations.map((e) => e.copy()).toList();
+    _expireOrphans(p);
+    // 删除提案的目标可能已变化
+    for (final prop in p.proposals) {
+      if (prop.status == ProposalStatus.pending) {
+        final b = p.blockById(prop.targetBlockId);
+        if (b == null || b.text != prop.originalText) {
+          prop.status = ProposalStatus.expired;
+        }
+      }
+    }
+  }
+
+  void undoAiRound(String projectId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    RevisionSnapshot? snap;
+    if (p.aiRoundSnapshotId.isNotEmpty) {
+      snap = p.snapshotById(p.aiRoundSnapshotId);
+    }
+    if (snap == null) {
+      for (final s in p.snapshots) {
+        if (s.trigger == 'beforeAi' || s.trigger == 'beforeRefine') {
+          snap = s;
+          break;
+        }
+      }
+    }
+    if (snap == null) {
+      toast('还没有可撤销的 AI 修改');
+      return;
+    }
+    _snapshot(p, '撤销 AI 修改前', 'beforeAccept');
+    _applyDocSnapshot(p, snap.doc);
+    p.aiRoundSnapshotId = '';
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已撤销本轮 AI 修改');
+  }
+
+  // -------------------------------------------------------------------------
+  // Skill
+  // -------------------------------------------------------------------------
+
+  void toggleSkillFor(String projectId, String skillId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    if (p.selectedSkillIds.contains(skillId)) {
+      p.selectedSkillIds.remove(skillId);
+    } else {
+      p.selectedSkillIds.add(skillId);
+      data.recentSkillIds.remove(skillId);
+      data.recentSkillIds.insert(0, skillId);
+      if (data.recentSkillIds.length > 8) {
+        data.recentSkillIds.removeRange(8, data.recentSkillIds.length);
+      }
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void applySkillPreset(String projectId, String presetId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = data.skillPresets.where((x) => x.id == presetId).toList();
+    if (list.isEmpty) return;
+    p.selectedSkillIds
+      ..clear()
+      ..addAll(list.first.skillIds.where((id) =>
+          data.skills.any((s) => s.id == id)));
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已套用组合：${list.first.name}');
+  }
+
+  void updateSkillParams(String projectId, SkillParams params) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.skillParams = params;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  Skill addCustomSkill({
+    required String name,
+    String stage = 'body',
+    String description = '',
+    String inputScope = '选中块',
+    String outputFormat = '修订提案',
+    bool producesProposal = true,
+    String permission = 'proposal',
+    SkillParams? defaultParams,
+  }) {
+    final s = Skill(
+      id: newId('skc'),
+      name: name.trim().isEmpty ? '自定义 Skill' : name.trim(),
+      stage: stage,
+      description: description.trim(),
+      inputScope: inputScope,
+      outputFormat: outputFormat,
+      producesProposal: producesProposal,
+      permission: permission,
+      defaultParams: defaultParams ?? SkillParams(),
+      builtIn: false,
+    );
+    data.skills.add(s);
+    _changed();
+    return s;
+  }
+
+  void updateCustomSkill(Skill skill) {
+    final idx = data.skills.indexWhere((s) => s.id == skill.id);
+    if (idx < 0 || data.skills[idx].builtIn) return;
+    data.skills[idx] = skill;
+    _changed();
+  }
+
+  String? deleteCustomSkill(String id) {
+    final idx = data.skills.indexWhere((s) => s.id == id);
+    if (idx < 0) return null;
+    final s = data.skills[idx];
+    if (s.builtIn) {
+      toast('内置 Skill 不能删除');
+      return null;
+    }
+    data.skills.removeAt(idx);
+    for (final p in data.projects) {
+      p.selectedSkillIds.remove(id);
+    }
+    for (final preset in data.skillPresets) {
+      preset.skillIds.remove(id);
+    }
+    data.recentSkillIds.remove(id);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.skill,
+      title: s.name,
+      payload: {'skill': s.toJson()},
+    );
+    data.trash.insert(0, rec);
+    _changed();
+    return rec.id;
+  }
+
+  SkillPreset addSkillPreset(String name, List<String> skillIds) {
+    final preset = SkillPreset(
+      id: newId('pre'),
+      name: name.trim().isEmpty ? '我的组合' : name.trim(),
+      skillIds: List<String>.of(skillIds),
+    );
+    data.skillPresets.add(preset);
+    _changed();
+    return preset;
+  }
+
+  void renameSkillPreset(String id, String name) {
+    final list = data.skillPresets.where((x) => x.id == id).toList();
+    if (list.isEmpty || list.first.builtIn) return;
+    if (name.trim().isNotEmpty) list.first.name = name.trim();
+    _changed();
+  }
+
+  String? deleteSkillPreset(String id) {
+    final list = data.skillPresets.where((x) => x.id == id).toList();
+    if (list.isEmpty || list.first.builtIn) return null;
+    data.skillPresets.remove(list.first);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.skillPreset,
+      title: list.first.name,
+      payload: {'preset': list.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    _changed();
+    return rec.id;
+  }
+
+  void importSkillsJson(String text) {
+    try {
+      final decoded = jsonDecode(text);
+      var added = 0;
+      if (decoded is List) {
+        for (final raw in decoded) {
+          final s = Skill.fromJson(jMap(raw));
+          s.builtIn = false;
+          if (s.id.isEmpty) s.id = newId('skc');
+          if (!data.skills.any((x) => x.id == s.id)) {
+            data.skills.add(s);
+            added++;
+          }
+        }
+      } else if (decoded is Map) {
+        for (final raw in jList(decoded['skills'])) {
+          final s = Skill.fromJson(raw);
+          s.builtIn = false;
+          if (s.id.isEmpty) s.id = newId('skc');
+          if (!data.skills.any((x) => x.id == s.id)) {
+            data.skills.add(s);
+            added++;
+          }
+        }
+        for (final raw in jList(decoded['presets'])) {
+          final p = SkillPreset.fromJson(raw);
+          p.builtIn = false;
+          if (p.id.isEmpty) p.id = newId('pre');
+          if (!data.skillPresets.any((x) => x.id == p.id)) {
+            data.skillPresets.add(p);
+            added++;
+          }
+        }
+      }
+      _changed();
+      toast(added == 0 ? '没有可导入的新 Skill' : '已导入 $added 个 Skill / 组合');
+    } catch (_) {
+      toast('导入失败：JSON 格式不正确');
+    }
+  }
+
+  String exportCustomSkillsJson() {
+    final payload = {
+      'skills': data.skills
+          .where((s) => !s.builtIn)
+          .map((s) => s.toJson())
+          .toList(),
+      'presets': data.skillPresets
+          .where((p) => !p.builtIn)
+          .map((p) => p.toJson())
+          .toList(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  // -------------------------------------------------------------------------
+  // 素材 / 引用
+  // -------------------------------------------------------------------------
+
+  Material addMaterial(
+    String projectId, {
+    String category = 'case',
+    required String title,
+    String content = '',
+    String source = '',
+    String note = '',
+    bool verified = true,
+  }) {
+    final p = projectById(projectId);
+    final m = Material(
+      id: newId('mat'),
+      category: category,
+      title: title.trim().isEmpty ? '未命名素材' : title.trim(),
+      content: content.trim(),
+      source: source.trim(),
+      note: note.trim(),
+      verified: verified,
+    );
+    p?.materials.insert(0, m);
+    if (p != null) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return m;
+  }
+
+  void updateMaterial(String projectId, Material material) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final idx = p.materials.indexWhere((m) => m.id == material.id);
+    if (idx < 0) return;
+    p.materials[idx] = material;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deleteMaterial(String projectId, String materialId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.materials.where((m) => m.id == materialId).toList();
+    if (list.isEmpty) return null;
+    final m = list.first;
+    p.materials.removeWhere((x) => x.id == materialId);
+    p.contextScope.materialIds.remove(materialId);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.material,
+      title: m.title,
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'material': m.toJson()},
+      note: '已插入正文的引用不会自动删除',
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  /// 把素材插入正文：新建一个块并登记引用（待核实或已核实）。
+  Block? insertMaterial(String projectId, String materialId,
+      {String? afterBlockId}) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.materials.where((m) => m.id == materialId).toList();
+    if (list.isEmpty) return null;
+    final m = list.first;
+    if (p.chapters.isEmpty) {
+      p.chapters.add(Chapter(id: newId('ch'), title: '正文', order: 0));
+    }
+    final ch = p.chapters.first;
+    final text = m.content.trim().isEmpty
+        ? m.title
+        : (m.source.trim().isEmpty
+            ? m.content.trim()
+            : '${m.content.trim()}\n——${m.source.trim()}');
+    final block = addBlock(
+      projectId,
+      ch.id,
+      type: m.category == 'poem' ? BlockType.poem : BlockType.paragraph,
+      text: text,
+      afterBlockId: afterBlockId,
+      tag: m.category == 'poem' ? '古诗' : (m.category == 'case' ? '例子' : ''),
+      source: 'material',
+    );
+    block.source = '素材：${m.title}';
+    block.verified = m.verified;
+    final citation = Citation(
+      id: newId('cite'),
+      blockId: block.id,
+      materialId: m.id,
+      title: m.title,
+      source: m.source,
+      status: (m.verified && m.source.trim().isNotEmpty)
+          ? 'verified'
+          : 'pending',
+    );
+    p.citations.insert(0, citation);
+    if (m.category == 'poem' && m.source.trim().isNotEmpty) {
+      block.verified = true;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已插入素材「${m.title}」，引用状态：${citation.status == 'verified' ? '已核实' : '待核实'}');
+    return block;
+  }
+
+  void setCitationVerified(String projectId, String citationId, bool verified) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    for (final c in p.citations) {
+      if (c.id == citationId) {
+        c.status = verified ? 'verified' : 'pending';
+      }
+    }
+    for (final b in p.blocks) {
+      if (p.citations.any((c) => c.blockId == b.id && c.id == citationId)) {
+        b.verified = verified;
+      }
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  /// 删除已插入的引用（块 + 引用记录），返回块文本以便撤销。
+  String? removeCitationBlock(String projectId, String citationId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.citations.where((c) => c.id == citationId).toList();
+    if (list.isEmpty) return null;
+    final c = list.first;
+    final blockText = p.blockById(c.blockId)?.text;
+    p.citations.removeWhere((x) => x.id == citationId);
+    if (p.blockById(c.blockId) != null) {
+      deleteBlockDirect(projectId, c.blockId, silent: true);
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+    return blockText;
+  }
+
+  // -------------------------------------------------------------------------
+  // 记忆摘要 / 修改计划 / 卡片
+  // -------------------------------------------------------------------------
+
+  void refreshMemories(String projectId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.memories.removeWhere((m) => m.auto);
+    final chapters = p.chapters.toList()
+      ..sort((a, b) => a.order.compareTo(b.order));
+    for (final ch in chapters) {
+      final blocks = p
+          .blocksOfChapter(ch.id)
+          .where((b) => b.text.trim().isNotEmpty && b.type != BlockType.image)
+          .toList();
+      if (blocks.isEmpty) continue;
+      final full = blocks.map((b) => b.text.trim()).join(' ');
+      final spans = sentenceSpans(full);
+      String summary;
+      if (spans.isEmpty) {
+        summary = full.length > 140 ? '${full.substring(0, 140)}…' : full;
+      } else {
+        final first = full.substring(spans.first.start, spans.first.end).trim();
+        final last = full.substring(spans.last.start, spans.last.end).trim();
+        summary = first == last ? first : '$first …… $last';
+        if (summary.length > 160) summary = '${summary.substring(0, 160)}…';
+      }
+      p.memories.add(MemorySummary(
+        id: newId('mem'),
+        kind: 'chapter',
+        title: ch.title,
+        content: summary,
+        targetId: ch.id,
+        auto: true,
+      ));
+    }
+    for (final c in p.characters) {
+      final parts = <String>[
+        if (c.role.trim().isNotEmpty) c.role.trim(),
+        if (c.traits.trim().isNotEmpty) c.traits.trim(),
+        if (c.description.trim().isNotEmpty) c.description.trim(),
+      ];
+      p.memories.add(MemorySummary(
+        id: newId('mem'),
+        kind: 'character',
+        title: c.name,
+        content: parts.join('；'),
+        targetId: c.id,
+        auto: true,
+      ));
+    }
+    if (p.requirement.topic.trim().isNotEmpty || p.outline.isNotEmpty) {
+      final firstOutline = p.outline.isNotEmpty ? p.sortedOutline().first.text : '';
+      p.memories.add(MemorySummary(
+        id: newId('mem'),
+        kind: 'argument',
+        title: '全文立意',
+        content: '题目：${p.requirement.topic.isEmpty ? p.title : p.requirement.topic}；文体：${p.requirement.genre}；首段要点：$firstOutline',
+        auto: true,
+      ));
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已刷新摘要缓存（共 ${p.memories.length} 条）');
+  }
+
+  MemorySummary addMemory(String projectId,
+      {String kind = 'chapter', required String title, required String content}) {
+    final p = projectById(projectId);
+    final m = MemorySummary(
+      id: newId('mem'),
+      kind: kind,
+      title: title.trim().isEmpty ? '摘要' : title.trim(),
+      content: content.trim(),
+      auto: false,
+    );
+    p?.memories.add(m);
+    if (p != null) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return m;
+  }
+
+  void updateMemory(String projectId, String memoryId,
+      {String? title, String? content}) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    for (final m in p.memories) {
+      if (m.id == memoryId) {
+        if (title != null && title.trim().isNotEmpty) m.title = title.trim();
+        if (content != null) m.content = content.trim();
+        m.auto = false;
+        m.updatedAt = DateTime.now();
+      }
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deleteMemory(String projectId, String memoryId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.memories.where((m) => m.id == memoryId).toList();
+    if (list.isEmpty) return null;
+    p.memories.removeWhere((m) => m.id == memoryId);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.memory,
+      title: list.first.title,
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'memory': list.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  PlanItem addPlanItem(String projectId,
+      {Priority priority = Priority.should,
+      required String text,
+      String blockId = ''}) {
+    final p = projectById(projectId);
+    final item = PlanItem(
+      id: newId('plan'),
+      priority: priority,
+      text: text.trim(),
+      blockId: blockId,
+      source: 'user',
+    );
+    p?.planItems.insert(0, item);
+    if (p != null) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return item;
+  }
+
+  void togglePlanDone(String projectId, String itemId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    for (final i in p.planItems) {
+      if (i.id == itemId) i.done = !i.done;
+    }
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  String? deletePlanItem(String projectId, String itemId) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.planItems.where((i) => i.id == itemId).toList();
+    if (list.isEmpty) return null;
+    p.planItems.removeWhere((i) => i.id == itemId);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.planItem,
+      title: _ex(list.first.text, 20),
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'item': list.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  InspirationCard addInspiration(String projectId, String text) {
+    final p = projectById(projectId);
+    final card = InspirationCard(id: newId('ins'), text: text.trim());
+    p?.inspirations.insert(0, card);
+    if (p != null) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return card;
+  }
+
+  String? deleteInspiration(String projectId, String id) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.inspirations.where((x) => x.id == id).toList();
+    if (list.isEmpty) return null;
+    p.inspirations.removeWhere((x) => x.id == id);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.inspiration,
+      title: _ex(list.first.text, 20),
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'item': list.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  Block? insertInspirationAsBlock(String projectId, String id) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.inspirations.where((x) => x.id == id).toList();
+    if (list.isEmpty) return null;
+    if (p.chapters.isEmpty) {
+      p.chapters.add(Chapter(id: newId('ch'), title: '正文', order: 0));
+    }
+    final b = addBlock(projectId, p.chapters.first.id,
+        text: list.first.text, source: 'manual');
+    list.first.used = true;
+    _changed();
+    return b;
+  }
+
+  CharacterCard addCharacter(String projectId,
+      {required String name,
+      String role = '',
+      String traits = '',
+      String description = ''}) {
+    final p = projectById(projectId);
+    final card = CharacterCard(
+      id: newId('char'),
+      name: name.trim().isEmpty ? '未命名人物' : name.trim(),
+      role: role.trim(),
+      traits: traits.trim(),
+      description: description.trim(),
+    );
+    p?.characters.add(card);
+    if (p != null) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return card;
+  }
+
+  String? deleteCharacter(String projectId, String id) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.characters.where((x) => x.id == id).toList();
+    if (list.isEmpty) return null;
+    p.characters.removeWhere((x) => x.id == id);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.character,
+      title: list.first.name,
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'item': list.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  Block? insertCharacterAsBlock(String projectId, String id) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.characters.where((x) => x.id == id).toList();
+    if (list.isEmpty) return null;
+    final c = list.first;
+    if (p.chapters.isEmpty) {
+      p.chapters.add(Chapter(id: newId('ch'), title: '正文', order: 0));
+    }
+    return addBlock(projectId, p.chapters.first.id, text: c.description, source: 'manual');
+  }
+
+  TimelineEvent addTimelineEvent(String projectId,
+      {String time = '', required String title, String description = ''}) {
+    final p = projectById(projectId);
+    final ev = TimelineEvent(
+      id: newId('tl'),
+      time: time.trim(),
+      title: title.trim().isEmpty ? '未命名事件' : title.trim(),
+      description: description.trim(),
+    );
+    p?.timeline.add(ev);
+    if (p != null) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+    return ev;
+  }
+
+  String? deleteTimelineEvent(String projectId, String id) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.timeline.where((x) => x.id == id).toList();
+    if (list.isEmpty) return null;
+    p.timeline.removeWhere((x) => x.id == id);
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.timelineEvent,
+      title: list.first.title,
+      projectId: p.id,
+      projectTitle: p.title,
+      payload: {'item': list.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    p.updatedAt = DateTime.now();
+    _changed();
+    return rec.id;
+  }
+
+  Block? insertTimelineAsBlock(String projectId, String id) {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.timeline.where((x) => x.id == id).toList();
+    if (list.isEmpty) return null;
+    final ev = list.first;
+    if (p.chapters.isEmpty) {
+      p.chapters.add(Chapter(id: newId('ch'), title: '正文', order: 0));
+    }
+    final text = '${ev.time.isEmpty ? '' : '${ev.time}，'}${ev.title}。${ev.description}'.trim();
+    return addBlock(projectId, p.chapters.first.id, text: text, source: 'manual');
+  }
+
+  // -------------------------------------------------------------------------
+  // 上下文范围 / 记忆注入
+  // -------------------------------------------------------------------------
+
+  void updateContextScope(String projectId, ContextScope scope) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.contextScope = scope;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void setScopeMode(String projectId, String mode) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.contextScope.mode = mode;
+    if (mode == 'chapter' &&
+        p.contextScope.chapterId.isEmpty &&
+        p.chapters.isNotEmpty) {
+      p.contextScope.chapterId = p.chapters.first.id;
+    }
+    _changed();
+  }
+
+  void toggleScopeBlock(String projectId, String blockId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    if (p.contextScope.blockIds.contains(blockId)) {
+      p.contextScope.blockIds.remove(blockId);
+    } else {
+      p.contextScope.blockIds.add(blockId);
+    }
+    _changed();
+  }
+
+  void toggleScopeMaterial(String projectId, String materialId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    if (p.contextScope.materialIds.contains(materialId)) {
+      p.contextScope.materialIds.remove(materialId);
+    } else {
+      p.contextScope.materialIds.add(materialId);
+    }
+    _changed();
+  }
+
+  void setScopeMemory(String projectId, bool include) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.contextScope.includeMemory = include;
+    _changed();
+  }
+
+  void setScopeChapter(String projectId, String chapterId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.contextScope.chapterId = chapterId;
+    _changed();
+  }
+
+  List<Block> scopedBlocks(Project p, {String? forBlockId}) {
+    final all = p
+        .sortedBlocks()
+        .where((b) => b.type != BlockType.image)
+        .toList();
+    switch (p.contextScope.mode) {
+      case 'selected':
+        final ids = p.contextScope.blockIds.toSet();
+        return all.where((b) => ids.contains(b.id)).toList();
+      case 'chapter':
+        var cid = p.contextScope.chapterId;
+        if (cid.isEmpty && forBlockId != null) {
+          cid = p.blockById(forBlockId)?.chapterId ?? '';
+        }
+        if (cid.isEmpty) return all;
+        return all.where((b) => b.chapterId == cid).toList();
+      default:
+        return all;
+    }
+  }
+
+  String scopeSummary(Project p) {
+    final blocks = scopedBlocks(p).length;
+    final mats = p.materials
+        .where((m) => p.contextScope.materialIds.contains(m.id))
+        .length;
+    final mem = p.contextScope.includeMemory ? p.memories.length : 0;
+    return 'AI 将看到：$blocks 个块 + $mats 条素材${p.contextScope.includeMemory ? ' + $mem 条摘要' : ''}';
+  }
+
+  String _styleHint(Project p) {
+    final list = data.styleProfiles.where((s) => s.id == p.styleProfileId);
+    if (list.isEmpty) return '';
+    final s = list.first;
+    return '${s.name}：${s.features.join('、')}。示例：${_ex(s.sample, 120)}';
+  }
+
+  String buildContext(Project p, {String? forBlockId}) {
+    final buf = StringBuffer();
+    final r = p.requirement;
+    buf.writeln('项目：${p.title}；年级：${r.grade}；文体：${r.genre}；目标字数：${r.wordCount}；题目：${r.topic.isEmpty ? '未填写' : r.topic}');
+    if (r.requirements.trim().isNotEmpty) {
+      buf.writeln('写作要求：${r.requirements.trim()}');
+    }
+    final skills =
+        data.skills.where((s) => p.selectedSkillIds.contains(s.id)).toList();
+    if (skills.isNotEmpty) {
+      buf.writeln('本轮启用的 Skill：');
+      for (final s in skills) {
+        buf.writeln('- ${s.name}（${skillStageLabel(s.stage)}；${skillPermissionLabel(s.permission)}）：${s.description}');
+      }
+    }
+    final sp = p.skillParams;
+    buf.writeln('Skill 参数：范围=${sp.scope}；语气=${sp.tone}；长度=${sp.length > 0 ? '约 ${sp.length} 字' : '适中'}；是否产生提案=${sp.propose ? '是' : '否'}${sp.lockBlocks ? '；接受后锁定块' : ''}');
+    final blocks = scopedBlocks(p, forBlockId: forBlockId);
+    final total = p.blocks.where((b) => b.type != BlockType.image).length;
+    buf.writeln('上下文可见范围：${p.contextScope.mode == 'selected' ? '选中块' : (p.contextScope.mode == 'chapter' ? '当前章节' : '全文')}（本次提供 ${blocks.length} 个块，全文 ${total} 个块）');
+    if (blocks.isNotEmpty) {
+      buf.writeln('【正文块】');
+      final allSorted = p.sortedBlocks();
+      for (final b in blocks) {
+        final idx = allSorted.indexOf(b) + 1;
+        buf.writeln('[B$idx｜id=${b.id}｜${b.type.label}${b.tag.isEmpty ? '' : '｜标签:${b.tag}'}${b.isLocked ? '｜已锁定' : ''}] ${b.text}');
+      }
+    }
+    if (p.outline.isNotEmpty) {
+      buf.writeln('【大纲】');
+      for (final o in p.sortedOutline()) {
+        final anns = p.annotationsFor(o.id)
+            .where((a) => a.status == AnnotationStatus.open)
+            .map((a) => '[${a.type.label}]${a.content}')
+            .join('；');
+        buf.writeln('- ${o.checked ? '' : '（未勾选）'}${o.text}${o.estimatedWords > 0 ? '（约 ${o.estimatedWords} 字）' : ''}${o.note.isEmpty ? '' : '｜要求：${o.note}'}${anns.isEmpty ? '' : '｜批注：$anns'}');
+      }
+    }
+    final mats = p.materials
+        .where((m) => p.contextScope.materialIds.contains(m.id))
+        .toList();
+    if (mats.isNotEmpty) {
+      buf.writeln('【素材库选中素材】');
+      for (final m in mats) {
+        buf.writeln('- [${materialCategoryLabel(m.category)}] ${m.title}：${m.content}（来源：${m.source.isEmpty ? '未标注' : m.source}）');
+      }
+    }
+    if (p.contextScope.includeMemory && p.memories.isNotEmpty) {
+      buf.writeln('【记忆摘要】');
+      for (final m in p.memories.take(14)) {
+        buf.writeln('- ${m.title}：${m.content}');
+      }
+    }
+    final style = data.styleProfiles.where((s) => s.id == p.styleProfileId).toList();
+    if (style.isNotEmpty) {
+      final s = style.first;
+      buf.writeln('【个人风格参考】${s.name}：${s.features.join('、')}。示例：${s.sample}');
+    }
+    if (p.characters.isNotEmpty) {
+      buf.writeln('【人物卡】');
+      for (final c in p.characters.take(8)) {
+        buf.writeln('- ${c.name}${c.role.isEmpty ? '' : '（${c.role}）'}：${c.traits}${c.description}');
+      }
+    }
+    if (p.timeline.isNotEmpty) {
+      buf.writeln('【时间线】');
+      for (final ev in p.timeline.take(10)) {
+        buf.writeln('- ${ev.time}${ev.time.isEmpty ? '' : ' '}${ev.title}：${ev.description}');
+      }
+    }
+    if (p.inspirations.where((i) => !i.used).isNotEmpty) {
+      buf.writeln('【灵感箱】');
+      for (final i in p.inspirations.where((x) => !x.used).take(8)) {
+        buf.writeln('- ${i.text}');
+      }
+    }
+    return buf.toString();
+  }
+
+  // -------------------------------------------------------------------------
+  // 检查与精修（AI 动作）
+  // -------------------------------------------------------------------------
+
+  LocalCheckResult runLocalChecksNow(String projectId) {
+    final p = projectById(projectId);
+    if (p == null) {
+      return const LocalCheckResult(issues: [], checklist: [], stats: {});
+    }
+    final res = runLocalChecks(p);
+    p.issues.removeWhere((i) => i.source == 'local');
+    p.issues.addAll(res.issues);
+    p.checklist = res.checklist;
+    p.checkStats = res.stats;
+    p.updatedAt = DateTime.now();
+    _changed();
+    return res;
+  }
+
+  Future<void> generateOutline(String projectId) async {
+    final p = projectById(projectId);
+    if (p == null) return;
+    await runTask<void>(
+      task: AiTask.outlineGenerate,
+      title: '生成大纲',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final result =
+            await tasks.generateOutline(cur, context: buildContext(cur), cancel: cancel);
+        if (result.items.isEmpty) {
+          toast('AI 没有返回可用的大纲项');
+          return;
+        }
+        final snap = _snapshot(cur, 'AI 生成大纲前', 'beforeAi');
+        cur.aiRoundSnapshotId = snap?.id ?? '';
+        cur.outline = [
+          for (var i = 0; i < result.items.length; i++)
+            OutlineItem(
+              id: newId('ol'),
+              text: result.items[i].text,
+              order: i,
+              estimatedWords: result.items[i].estimatedWords,
+              note: result.items[i].note,
+              aiChanged: true,
+              checked: true,
+            )
+        ];
+        cur.stage = Stage.outline;
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('已生成 ${cur.outline.length} 个大纲项，可增删改、加批注后发送整改');
+      },
+    );
+  }
+
+  Future<void> reviseOutlineAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final targets = p0.sortedOutline().where((o) =>
+        o.edited ||
+        o.note.trim().isNotEmpty ||
+        p0.annotationsFor(o.id).any((a) => a.status == AnnotationStatus.open)).toList();
+    if (targets.isEmpty) {
+      toast('没有改动过或带批注的大纲项，无需整改');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.outlineRevise,
+      title: '大纲整改（${targets.length} 项）',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final targetIds = targets.map((t) => t.id).toSet();
+        final currentTargets =
+            cur.sortedOutline().where((o) => targetIds.contains(o.id)).toList();
+        if (currentTargets.isEmpty) return;
+        final result = await tasks.reviseOutline(cur, currentTargets,
+            context: buildContext(cur), cancel: cancel);
+        if (result.items.isEmpty) {
+          toast('AI 没有返回整改结果');
+          return;
+        }
+        _snapshot(cur, '大纲整改前', 'beforeAi');
+        final map = {for (final it in result.items) it.id: it};
+        var changed = 0;
+        for (final o in currentTargets) {
+          final r = map[o.id];
+          if (r == null) continue;
+          o.text = r.text;
+          if (r.estimatedWords > 0) o.estimatedWords = r.estimatedWords;
+          o.aiChanged = true;
+          o.edited = false;
+          o.note = '';
+          changed++;
+        }
+        for (final o in cur.outline) {
+          if (!targetIds.contains(o.id)) o.aiChanged = false;
+        }
+        cur.stage = Stage.outline;
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('已只整改 $changed 个被修改/批注的大纲项，其余未动');
+      },
+    );
+  }
+
+  Future<void> draftBodyAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final items = p0
+        .sortedOutline()
+        .where((o) => o.checked && o.text.trim().isNotEmpty)
+        .toList();
+    if (items.isEmpty) {
+      toast('请先勾选至少一个大纲项');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.bodyDraft,
+      title: '按大纲起草正文',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final result = await tasks.draftBody(cur, items,
+            context: buildContext(cur), cancel: cancel);
+        if (result.blocks.isEmpty) {
+          toast('AI 没有返回正文内容');
+          return;
+        }
+        final snap = _snapshot(cur, '按大纲起草前', 'beforeAi');
+        cur.aiRoundSnapshotId = snap?.id ?? '';
+        if (cur.chapters.isEmpty) {
+          cur.chapters.add(Chapter(id: newId('ch'), title: '正文', order: 0));
+        }
+        final ch = cur.chapters.first;
+        var order = cur
+                .blocksOfChapter(ch.id)
+                .fold<int>(-1, (m, b) => b.order > m ? b.order : m) +
+            1;
+        for (final db in result.blocks) {
+          cur.blocks.add(Block(
+            id: newId('blk'),
+            chapterId: ch.id,
+            type: db.type,
+            text: db.text,
+            order: order++,
+            tag: db.tag,
+            source: 'ai',
+            verified: true,
+          ));
+        }
+        cur.stage = Stage.body;
+        cur.outlineConfirmed = true;
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('已起草 ${result.blocks.length} 个正文块，可逐块审阅修改');
+      },
+    );
+  }
+
+  Future<void> reviseBlockAction(
+    String projectId,
+    String blockId, {
+    required ProposalKind kind,
+    String instruction = '',
+    String annotationId = '',
+    String extraContext = '',
+  }) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final b0 = p0.blockById(blockId);
+    if (b0 == null) {
+      toast('找不到这个块');
+      return;
+    }
+    if (b0.isLocked) {
+      toast('该块已锁定，请先解锁再让 AI 修改');
+      return;
+    }
+    if (kind == ProposalKind.deleteBlock) {
+      proposeDeleteBlock(projectId, blockId, reason: instruction);
+      return;
+    }
+    if (b0.text.trim().isEmpty) {
+      toast('这个块还没有内容');
+      return;
+    }
+    await runTask<void>(
+      task: kind == ProposalKind.refine ? AiTask.refine : AiTask.blockRevise,
+      title: '${kind.label}：${_ex(b0.text)}',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final block = cur.blockById(blockId);
+        if (block == null) {
+          toast('目标块已不存在');
+          return;
+        }
+        if (block.isLocked) {
+          toast('该块已锁定，已跳过');
+          return;
+        }
+        var annContext = '';
+        if (annotationId.isNotEmpty) {
+          final anns = cur.annotations.where((a) => a.id == annotationId).toList();
+          if (anns.isNotEmpty) {
+            final a = anns.first;
+            annContext =
+                '[${a.type.label}] ${a.content}${a.quote.trim().isEmpty ? '' : '（针对：${a.quote.trim()}）'}';
+          }
+        }
+        final draft = await tasks.reviseBlock(
+          project: cur,
+          block: block,
+          kind: kind,
+          instruction: instruction,
+          params: cur.skillParams.copy(),
+          context: buildContext(cur, forBlockId: blockId),
+          annotationContext: annContext,
+          styleHint: _styleHint(cur),
+          extraContext: extraContext,
+          cancel: cancel,
+        );
+        final revised = draft.revisedText.trim();
+        if (revised.isEmpty) {
+          toast('AI 未返回修改内容${draft.reason.isEmpty ? '' : '：${draft.reason}'}');
+          return;
+        }
+        if (revised == block.text.trim()) {
+          toast('AI 认为无需修改${draft.reason.isEmpty ? '' : '：${draft.reason}'}');
+          return;
+        }
+        final original = block.text;
+        cur.proposals.insert(
+          0,
+          RevisionProposal(
+            id: newId('prop'),
+            kind: kind,
+            targetBlockId: blockId,
+            title: draft.title,
+            reason: draft.reason,
+            confidence: draft.confidence,
+            originalText: original,
+            revisedText: revised,
+            hunks: buildHunks(original, revised, idPrefix: 'h'),
+            annotationId: annotationId,
+            tokens: draft.meta.totalTokens,
+            costUsd: draft.meta.costUsd,
+            aiFlavor: draft.aiFlavor,
+            lockOnAccept: cur.skillParams.lockBlocks,
+          ),
+        );
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('已生成修订提案，待你审阅');
+      },
+    );
+  }
+
+  Future<void> refineProject(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final candidates = p0.sortedBlocks().where((b) =>
+        !b.isLocked &&
+        b.text.trim().isNotEmpty &&
+        b.type != BlockType.image &&
+        b.type != BlockType.table).toList();
+    final lockedCount = p0.blocks.where((b) => b.isLocked).length;
+    if (candidates.isEmpty) {
+      toast(lockedCount > 0 ? '没有可精修的块（全部已锁定或为空）' : '正文还是空的');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.refine,
+      title: '精修 ${candidates.length} 个未锁定块',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final snap = _snapshot(cur, 'AI 精修前', 'beforeRefine');
+        cur.aiRoundSnapshotId = snap?.id ?? '';
+        var created = 0;
+        for (final target in candidates) {
+          if (cancel.isCancelled) {
+            throw AiError(AiErrorKind.cancelled, '已取消');
+          }
+          final block = cur.blockById(target.id);
+          if (block == null || block.isLocked || block.text.trim().isEmpty) {
+            continue;
+          }
+          final draft = await tasks.reviseBlock(
+            project: cur,
+            block: block,
+            kind: ProposalKind.refine,
+            instruction: '精修这个块，保持原意，让表达更准确、流畅、有细节。',
+            params: cur.skillParams.copy(),
+            context: buildContext(cur, forBlockId: block.id),
+            styleHint: _styleHint(cur),
+            cancel: cancel,
+          );
+          final revised = draft.revisedText.trim();
+          if (revised.isEmpty || revised == block.text.trim()) continue;
+          final original = block.text;
+          cur.proposals.insert(
+            0,
+            RevisionProposal(
+              id: newId('prop'),
+              kind: ProposalKind.refine,
+              targetBlockId: block.id,
+              title: draft.title,
+              reason: draft.reason,
+              confidence: draft.confidence,
+              originalText: original,
+              revisedText: revised,
+              hunks: buildHunks(original, revised, idPrefix: 'h'),
+              tokens: draft.meta.totalTokens,
+              costUsd: draft.meta.costUsd,
+              aiFlavor: draft.aiFlavor,
+              lockOnAccept: cur.skillParams.lockBlocks,
+            ),
+          );
+          created++;
+          cur.updatedAt = DateTime.now();
+          notifyListeners();
+        }
+        _changed();
+        toast(created == 0
+            ? '精修完成，未发现需要修改的块'
+            : '精修完成：生成 $created 个提案（跳过 $lockedCount 个锁定块）');
+      },
+    );
+  }
+
+  Future<void> generateReviewPlanAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    if (p0.blocks.isEmpty) {
+      toast('正文为空，先写一点内容再生成修改计划');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.reviewPlan,
+      title: '生成修改计划',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final res = await tasks.reviewPlan(cur,
+            context: buildContext(cur), cancel: cancel);
+        cur.planItems.removeWhere((i) => i.source == 'ai');
+        for (final it in res.items) {
+          cur.planItems.add(PlanItem(
+            id: newId('plan'),
+            priority: it.priority,
+            text: it.text,
+            blockId: it.blockId,
+            source: 'ai',
+          ));
+        }
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast(res.summary.trim().isEmpty
+            ? '修改计划已生成：${res.items.length} 项'
+            : '修改计划已生成：${res.items.length} 项；${res.summary.trim()}');
+      },
+    );
+  }
+
+  Future<void> runGradeCheckAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    if (p0.blocks.isEmpty) {
+      toast('正文为空，先写一点内容再检查');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.gradeCheck,
+      title: 'AI 年级要求检查',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final local = runLocalChecks(cur);
+        final failed = local.checklist.where((c) => !c.passed).map((c) => '${c.label}：${c.detail}').join('；');
+        final res = await tasks.gradeCheck(cur,
+            localSummary: failed.isEmpty ? '本地检查全部通过' : failed,
+            context: buildContext(cur),
+            cancel: cancel);
+        final overrides = <CheckIssue>[];
+        cur.issues.removeWhere((i) => i.source == 'ai-grade');
+        for (final it in res.issues) {
+          overrides.add(CheckIssue(
+            id: newId('chk-ai'),
+            severity: it.severity,
+            category: it.category,
+            message: it.message,
+            blockId: it.blockId,
+            suggestion: it.suggestion,
+            source: 'ai-grade',
+          ));
+        }
+        cur.issues.addAll(overrides);
+        cur.checkSummary = res.summary;
+        cur.checklist = local.checklist;
+        cur.checkStats = local.stats;
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('AI 检查完成：发现 ${res.issues.length} 条问题');
+      },
+    );
+  }
+
+  Future<void> runLogicCheckAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    if (p0.blocks.isEmpty) {
+      toast('正文为空');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.logicCheck,
+      title: '逻辑与论据检查',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final res = await tasks.logicCheck(cur,
+            context: buildContext(cur), cancel: cancel);
+        cur.issues.removeWhere((i) => i.source == 'ai-logic');
+        for (final it in res.issues) {
+          cur.issues.add(CheckIssue(
+            id: newId('chk-ai'),
+            severity: it.severity,
+            category: it.category,
+            message: it.message,
+            blockId: it.blockId,
+            suggestion: it.suggestion,
+            source: 'ai-logic',
+          ));
+        }
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('逻辑检查完成：发现 ${res.issues.length} 条问题');
+      },
+    );
+  }
+
+  Future<void> runRepetitionCheckAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    if (p0.blocks.isEmpty) {
+      toast('正文为空');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.repetitionCheck,
+      title: '重复与句式检查',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final res = await tasks.repetitionCheck(cur,
+            context: buildContext(cur), cancel: cancel);
+        cur.issues.removeWhere((i) => i.source == 'ai-repeat');
+        for (final it in res.issues) {
+          cur.issues.add(CheckIssue(
+            id: newId('chk-ai'),
+            severity: it.severity,
+            category: it.category,
+            message: it.message,
+            blockId: it.blockId,
+            suggestion: it.suggestion,
+            source: 'ai-repeat',
+          ));
+        }
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('重复与句式检查完成：发现 ${res.issues.length} 条问题');
+      },
+    );
+  }
+
+  Future<void> runReaderSimAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    if (p0.blocks.isEmpty) {
+      toast('正文为空');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.readerSim,
+      title: '读者视角模拟',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final res = await tasks.readerSim(cur,
+            context: buildContext(cur), cancel: cancel);
+        cur.readerFeedback = [
+          for (final f in res.feedbacks)
+            ReaderFeedback(
+              id: newId('rf'),
+              persona: f.persona,
+              content: f.content,
+            )
+        ];
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('已生成 ${cur.readerFeedback.length} 条读者反馈，可转为批注');
+      },
+    );
+  }
+
+  Future<void> runRadarAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    if (p0.blocks.isEmpty) {
+      toast('正文为空');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.radar,
+      title: '评分雷达',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final res = await tasks.radar(cur,
+            context: buildContext(cur), cancel: cancel);
+        cur.radar = res.scores;
+        cur.radarComment = res.comment;
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast('评分雷达已更新');
+      },
+    );
+  }
+
+  Future<void> runStylePolishAction(String projectId) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final targets = p0.sortedBlocks().where((b) =>
+        !b.isLocked &&
+        b.text.trim().isNotEmpty &&
+        b.type != BlockType.image &&
+        b.type != BlockType.table &&
+        detectAiFlavorPhrases(b.text).length >= 2).toList();
+    if (targets.isEmpty) {
+      toast('未检测到明显的模板化表达（AI 味）；可直接对单块使用「去 AI 味」');
+      return;
+    }
+    await runTask<void>(
+      task: AiTask.stylePolish,
+      title: '去 AI 味（${targets.length} 块）',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final snap = _snapshot(cur, '去 AI 味前', 'beforeRefine');
+        cur.aiRoundSnapshotId = snap?.id ?? '';
+        var created = 0;
+        for (final t in targets) {
+          if (cancel.isCancelled) {
+            throw AiError(AiErrorKind.cancelled, '已取消');
+          }
+          final block = cur.blockById(t.id);
+          if (block == null || block.isLocked || block.text.trim().isEmpty) {
+            continue;
+          }
+          final draft = await tasks.reviseBlock(
+            project: cur,
+            block: block,
+            kind: ProposalKind.stylePolish,
+            instruction: '这段话有模板化表达（${detectAiFlavorPhrases(block.text).join('、')}），请去掉 AI 味，改成自然真实的中学生写法，保留原意。',
+            params: cur.skillParams.copy(),
+            context: buildContext(cur, forBlockId: block.id),
+            styleHint: _styleHint(cur),
+            cancel: cancel,
+          );
+          final revised = draft.revisedText.trim();
+          if (revised.isEmpty || revised == block.text.trim()) continue;
+          final original = block.text;
+          cur.proposals.insert(
+            0,
+            RevisionProposal(
+              id: newId('prop'),
+              kind: ProposalKind.stylePolish,
+              targetBlockId: block.id,
+              title: draft.title,
+              reason: draft.reason,
+              confidence: draft.confidence,
+              originalText: original,
+              revisedText: revised,
+              hunks: buildHunks(original, revised, idPrefix: 'h'),
+              tokens: draft.meta.totalTokens,
+              costUsd: draft.meta.costUsd,
+              aiFlavor: true,
+              lockOnAccept: cur.skillParams.lockBlocks,
+            ),
+          );
+          created++;
+          cur.updatedAt = DateTime.now();
+          notifyListeners();
+        }
+        _changed();
+        toast(created == 0 ? '去 AI 味完成，未生成提案' : '已生成 $created 个去 AI 味提案（标有「AI 味较重」）');
+      },
+    );
+  }
+
+  Future<String?> askMaterialFit(String projectId, String materialId) async {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final list = p.materials.where((m) => m.id == materialId).toList();
+    if (list.isEmpty) return null;
+    return runTask<String>(
+      task: AiTask.materialFit,
+      title: '素材适配分析：${_ex(list.first.title, 10)}',
+      projectId: projectId,
+      work: (cancel) async {
+        final res = await tasks.materialFit(
+          project: p,
+          material: list.first,
+          context: buildContext(p),
+          cancel: cancel,
+        );
+        return '适配度 ${res.score}：${res.reason}';
+      },
+    );
+  }
+
+  void generateReviewReportAction(String projectId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final buf = StringBuffer();
+    buf.writeln('# 写作复盘报告 · 《${p.title}》');
+    buf.writeln();
+    buf.writeln('- 生成时间：${_fmtTime(DateTime.now())}');
+    buf.writeln('- 当前字数：${p.wordCount} 字（要求 ${p.requirement.wordCount} 字）');
+    buf.writeln('- 正文块 ${p.blocks.length} 个 · 章节 ${p.chapters.length} 个 · 大纲 ${p.outline.length} 项');
+    buf.writeln();
+    final accepted = p.proposals
+        .where((x) =>
+            x.status == ProposalStatus.accepted ||
+            x.status == ProposalStatus.partial)
+        .length;
+    final rejected = p.proposals
+        .where((x) => x.status == ProposalStatus.rejected)
+        .length;
+    buf.writeln('## 一、改了什么');
+    buf.writeln();
+    buf.writeln('共产生 ${p.proposals.length} 个修订提案：接受/部分接受 $accepted 个，拒绝 $rejected 个，待审阅 ${p.pendingProposals.length} 个；保存快照 ${p.snapshots.length} 个。');
+    if (p.proposals.isNotEmpty) {
+      final byKind = <String, int>{};
+      for (final x in p.proposals) {
+        byKind[x.kind.label] = (byKind[x.kind.label] ?? 0) + 1;
+      }
+      buf.writeln();
+      for (final e in byKind.entries) {
+        buf.writeln('- ${e.key}：${e.value} 个');
+      }
+      buf.writeln();
+      buf.writeln('### 为什么改（提案理由摘录）');
+      buf.writeln();
+      var n = 0;
+      for (final x in p.proposals) {
+        if (x.reason.trim().isEmpty) continue;
+        n++;
+        if (n > 12) {
+          buf.writeln('- ……（其余 ${p.proposals.length - 12} 条略）');
+          break;
+        }
+        buf.writeln('- [${x.kind.label}·${x.status.label}] ${_ex(x.reason.trim(), 80)}');
+      }
+    }
+    buf.writeln();
+    buf.writeln('## 二、哪些问题反复出现');
+    buf.writeln();
+    final catCount = <String, int>{};
+    for (final i in p.issues) {
+      catCount[i.category] = (catCount[i.category] ?? 0) + 1;
+    }
+    if (catCount.isEmpty) {
+      buf.writeln('还没有运行检查，暂无问题统计。');
+    } else {
+      final entries = catCount.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      for (final e in entries) {
+        buf.writeln('- ${e.key}：${e.value} 条');
+      }
+    }
+    buf.writeln();
+    buf.writeln('## 三、修改计划完成情况');
+    buf.writeln();
+    if (p.planItems.isEmpty) {
+      buf.writeln('还没有修改计划或待办。');
+    } else {
+      final done = p.planItems.where((i) => i.done).length;
+      buf.writeln('共 ${p.planItems.length} 项，已完成 $done 项：');
+      for (final i in p.planItems) {
+        buf.writeln('- [${i.done ? 'x' : ' '}] (${i.priority.label}) ${i.text}');
+      }
+    }
+    buf.writeln();
+    buf.writeln('## 四、下一步建议');
+    buf.writeln();
+    final tips = <String>[];
+    if (p.pendingProposals.isNotEmpty) {
+      tips.add('还有 ${p.pendingProposals.length} 个待审阅提案，先逐条处理或一键撤销本轮 AI 修改。');
+    }
+    if (p.requirement.wordCount > 0 && p.wordCount < (p.requirement.wordCount * 0.9).round()) {
+      tips.add('字数离要求还差 ${p.requirement.wordCount - p.wordCount} 字左右，可对关键段落扩写。');
+    }
+    if (p.openAnnotations.isNotEmpty) {
+      tips.add('还有 ${p.openAnnotations.length} 条批注未解决，可选中批注让 AI 先确认理解再给提案。');
+    }
+    final undone = p.planItems.where((i) => !i.done).length;
+    if (undone > 0) tips.add('修改计划还有 $undone 项未完成，优先处理「必须改」。');
+    if (tips.isEmpty) tips.add('当前状态不错：建议通读一遍，确认引用来源与事实无误后导出审阅包。');
+    for (final t in tips) {
+      buf.writeln('- $t');
+    }
+    p.reviewReport = buf.toString();
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('复盘报告已生成');
+  }
+
+  // -------------------------------------------------------------------------
+  // API 厂商 / 模型 / 路由 / 配置导入导出
+  // -------------------------------------------------------------------------
+
+  ProviderConfig addProvider({
+    required String name,
+    required String protocol,
+    required String baseUrl,
+    String presetId = 'custom',
+    String apiKey = '',
+    String orgId = '',
+    Map<String, String> customHeaders = const {},
+    String proxy = '',
+    int timeoutSec = 90,
+    int retries = 1,
+    List<String> seedModels = const [],
+    bool isDefault = false,
+  }) {
+    final cfg = ProviderConfig(
+      id: newId('prov'),
+      name: name.trim().isEmpty ? '未命名厂商' : name.trim(),
+      presetId: presetId,
+      protocol: protocol,
+      baseUrl: baseUrl.trim(),
+      orgId: orgId.trim(),
+      customHeaders: Map<String, String>.of(customHeaders),
+      proxy: proxy.trim(),
+      timeoutSec: timeoutSec <= 0 ? 90 : timeoutSec,
+      retries: retries < 0 ? 0 : retries,
+      isDefault: isDefault || data.providers.isEmpty,
+      seedModels: List<String>.of(seedModels),
+      order: data.providers.length,
+    );
+    data.providers.add(cfg);
+    if (cfg.isDefault) {
+      for (final p in data.providers) {
+        if (p.id != cfg.id) p.isDefault = false;
+      }
+    }
+    // 种子模型：只补充缺失的，不覆盖已有状态
+    for (final id in seedModels) {
+      final mid = id.trim();
+      if (mid.isEmpty) continue;
+      if (data.models.any((m) => m.providerId == cfg.id && m.id == mid)) continue;
+      data.models.add(ModelInfo(
+        id: mid,
+        displayName: mid,
+        providerId: cfg.id,
+        source: 'preset',
+        capabilities: inferCapabilities(mid, protocol: protocol),
+        enabled: true,
+      ));
+    }
+    if (apiKey.trim().isNotEmpty) {
+      _apiKeys[cfg.id] = apiKey.trim();
+      _storeKeyAsync(cfg.id, apiKey.trim());
+    }
+    _changed();
+    return cfg;
+  }
+
+  void updateProvider(ProviderConfig cfg) {
+    final idx = data.providers.indexWhere((p) => p.id == cfg.id);
+    if (idx < 0) return;
+    data.providers[idx] = cfg;
+    if (cfg.isDefault) {
+      for (final p in data.providers) {
+        if (p.id != cfg.id) p.isDefault = false;
+      }
+    }
+    _changed();
+  }
+
+  void _storeKeyAsync(String providerId, String key) {
+    _keyStore.write(providerId, key).then((_) {}, onError: (Object _) {});
+  }
+
+  Future<void> setApiKey(String providerId, String key) async {
+    final k = key.trim();
+    if (k.isEmpty) {
+      _apiKeys.remove(providerId);
+      try {
+        await _keyStore.delete(providerId);
+      } catch (_) {}
+    } else {
+      _apiKeys[providerId] = k;
+      try {
+        await _keyStore.write(providerId, k);
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+
+  void setDefaultProvider(String id) {
+    if (!data.providers.any((p) => p.id == id)) return;
+    for (final p in data.providers) {
+      p.isDefault = p.id == id;
+    }
+    _changed();
+  }
+
+  String? deleteProvider(String id) {
+    final idx = data.providers.indexWhere((p) => p.id == id);
+    if (idx < 0) return null;
+    final cfg = data.providers.removeAt(idx);
+    data.models.removeWhere((m) => m.providerId == id);
+    for (final r in data.routes) {
+      if (r.modelKey.startsWith('$id::')) r.modelKey = '';
+      if (r.fallbackKey.startsWith('$id::')) r.fallbackKey = '';
+    }
+    _apiKeys.remove(id);
+    _keyStore.delete(id).then((_) {}, onError: (Object _) {});
+    connResults.remove(id);
+    if (cfg.isDefault && data.providers.isNotEmpty) {
+      data.providers.first.isDefault = true;
+    }
+    _changed();
+    return id;
+  }
+
+  Future<ConnResult> testProvider(String providerId) async {
+    final cfg = providerById(providerId);
+    if (cfg == null) {
+      return const ConnResult(ok: false, message: '厂商不存在');
+    }
+    final r = await ai.testConnection(cfg);
+    connResults[providerId] = r;
+    _changed();
+    return r;
+  }
+
+  Future<FetchOutcome> fetchModels(String providerId) async {
+    final cfg = providerById(providerId);
+    if (cfg == null) {
+      return FetchOutcome(
+          ok: false, providerId: providerId, message: '厂商不存在', errorKind: AiErrorKind.unknown);
+    }
+    final existing =
+        data.models.where((m) => m.providerId == providerId).toList();
+    final cachedCount = existing.where((m) => m.source != 'manual').length;
+    final manualCount = existing.where((m) => m.source == 'manual').length;
+    final res = await ai.fetchModels(cfg);
+    if (!res.ok) {
+      return FetchOutcome(
+        ok: false,
+        providerId: providerId,
+        cachedCount: cachedCount,
+        manualCount: manualCount,
+        errorKind: res.errorKind,
+        httpStatus: res.httpStatus,
+        message: res.message,
+        usedCache: existing.isNotEmpty,
+      );
+    }
+    final now = DateTime.now();
+    final byId = {for (final m in existing) m.id: m};
+    final fetchedIds = <String>{};
+    var added = 0;
+    for (final raw in res.models) {
+      fetchedIds.add(raw.id);
+      final old = byId[raw.id];
+      if (old != null) {
+        if (old.source != 'manual') {
+          if (raw.displayName.trim().isNotEmpty) old.displayName = raw.displayName;
+          if (raw.capabilities.isNotEmpty) old.capabilities = raw.capabilities;
+          if (raw.contextWindow > 0) old.contextWindow = raw.contextWindow;
+          old.source = 'fetched';
+        }
+        old.hidden = false;
+        old.lastFetchedAt = now;
+      } else {
+        data.models.add(ModelInfo(
+          id: raw.id,
+          displayName: raw.displayName.trim().isEmpty ? raw.id : raw.displayName,
+          providerId: providerId,
+          source: 'fetched',
+          capabilities: raw.capabilities,
+          contextWindow: raw.contextWindow,
+          enabled: true,
+          lastFetchedAt: now,
+        ));
+        added++;
+      }
+    }
+    // 旧拉取模型不再出现：隐藏而不删除（保留历史引用）
+    for (final m in existing) {
+      if (m.source == 'fetched' && !fetchedIds.contains(m.id)) {
+        m.hidden = true;
+      }
+    }
+    _changed();
+    return FetchOutcome(
+      ok: true,
+      providerId: providerId,
+      fetchedCount: res.models.length,
+      newCount: added,
+      cachedCount: cachedCount,
+      manualCount: manualCount,
+      httpStatus: res.httpStatus,
+    );
+  }
+
+  void addManualModel(
+    String providerId, {
+    required String modelId,
+    String displayName = '',
+    List<String>? capabilities,
+    int contextWindow = 0,
+  }) {
+    final id = modelId.trim();
+    if (id.isEmpty) {
+      toast('模型 ID 不能为空');
+      return;
+    }
+    if (data.models.any((m) => m.providerId == providerId && m.id == id)) {
+      toast('模型 $id 已存在');
+      return;
+    }
+    final cfg = providerById(providerId);
+    data.models.add(ModelInfo(
+      id: id,
+      displayName: displayName.trim().isEmpty ? id : displayName.trim(),
+      providerId: providerId,
+      source: 'manual',
+      capabilities: capabilities ??
+          inferCapabilities(id, protocol: cfg?.protocol ?? 'openai'),
+      contextWindow: contextWindow,
+      enabled: true,
+    ));
+    _changed();
+    toast('已手动添加模型 $id');
+  }
+
+  void toggleModelEnabled(String modelKey) {
+    for (final m in data.models) {
+      if (m.key == modelKey) m.enabled = !m.enabled;
+    }
+    _changed();
+  }
+
+  void setModelCapabilities(String modelKey, List<String> caps) {
+    for (final m in data.models) {
+      if (m.key == modelKey) m.capabilities = caps;
+    }
+    _changed();
+  }
+
+  void updateRoute(TaskRoute route) {
+    final idx = data.routes.indexWhere((r) => r.task == route.task);
+    if (idx >= 0) {
+      data.routes[idx] = route;
+    } else {
+      data.routes.add(route);
+    }
+    _changed();
+  }
+
+  void resetRoutes() {
+    data.routes = defaultTaskRoutes();
+    _changed();
+    toast('已恢复默认任务路由参数');
+  }
+
+  void setRoutingMode(String mode) {
+    data.settings.routingMode = mode;
+    _changed();
+  }
+
+  String exportConfigJson() {
+    final map = sanitizedConfig(
+      providers: data.providers,
+      models: data.models,
+      routes: data.routes,
+      skills: data.skills,
+      skillPresets: data.skillPresets,
+    );
+    return const JsonEncoder.withIndent('  ').convert(map);
+  }
+
+  void importConfigJson(String text) {
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! Map) throw const FormatException('不是 JSON 对象');
+      final map = Map<String, dynamic>.from(decoded);
+      var addedProviders = 0;
+      for (final raw in jList(map['providers'])) {
+        final cfg = ProviderConfig.fromJson(raw);
+        if (cfg.id.isEmpty) cfg.id = newId('prov');
+        if (data.providers.any((p) => p.id == cfg.id)) continue;
+        data.providers.add(cfg);
+        addedProviders++;
+      }
+      for (final raw in jList(map['models'])) {
+        final m = ModelInfo.fromJson(raw);
+        if (m.id.isEmpty) continue;
+        if (data.models.any((x) => x.providerId == m.providerId && x.id == m.id)) {
+          continue;
+        }
+        data.models.add(m);
+      }
+      for (final raw in jList(map['routes'])) {
+        final r = TaskRoute.fromJson(raw);
+        final idx = data.routes.indexWhere((x) => x.task == r.task);
+        if (idx >= 0) {
+          data.routes[idx] = r;
+        } else {
+          data.routes.add(r);
+        }
+      }
+      for (final raw in jList(map['customSkills'])) {
+        final s = Skill.fromJson(raw);
+        s.builtIn = false;
+        if (!data.skills.any((x) => x.id == s.id)) data.skills.add(s);
+      }
+      for (final raw in jList(map['customPresets'])) {
+        final p = SkillPreset.fromJson(raw);
+        p.builtIn = false;
+        if (!data.skillPresets.any((x) => x.id == p.id)) data.skillPresets.add(p);
+      }
+      _changed();
+      toast('已导入配置：新增 $addedProviders 个厂商（API Key 不随配置导出，需重新填写）');
+    } catch (e) {
+      toast('配置导入失败：${e is FormatException ? e.message : '格式不正确'}');
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 风格档案
+  // -------------------------------------------------------------------------
+
+  List<String> extractStyleFeatures(String sample) {
+    final text = sample.trim();
+    final features = <String>[];
+    if (text.isEmpty) return features;
+    final spans = sentenceSpans(text);
+    final avg = spans.isEmpty ? 0.0 : text.length / spans.length;
+    if (avg > 0 && avg <= 15) {
+      features.add('句子偏短，节奏明快');
+    } else if (avg > 35) {
+      features.add('句子较长，叙述舒缓');
+    } else if (avg > 0) {
+      features.add('长短句交替，节奏平稳');
+    }
+    final marks = RegExp(r'[！!？?]').allMatches(text).length;
+    if (marks >= 3) {
+      features.add('多用疑问/感叹句，情绪外露');
+    } else {
+      features.add('以陈述句为主，情绪克制');
+    }
+    if (RegExp(r'(像|仿佛|犹如|好似|好像|似的)').hasMatch(text)) {
+      features.add('善用比喻，画面感强');
+    } else {
+      features.add('少用比喻，以白描见长');
+    }
+    if (RegExp(r'(奶奶|爷爷|妈妈|爸爸|老师|朋友|同学|我)').hasMatch(text)) {
+      features.add('多用第一人称与身边人物，贴近生活');
+    }
+    final quotes = RegExp(r'[“「《]').allMatches(text).length;
+    if (quotes >= 2) features.add('善用引用与对话推动叙述');
+    return features;
+  }
+
+  StyleProfile addStyleProfile(String name, String sample) {
+    final s = StyleProfile(
+      id: newId('style'),
+      name: name.trim().isEmpty ? '我的风格' : name.trim(),
+      sample: sample.trim(),
+      features: extractStyleFeatures(sample),
+    );
+    data.styleProfiles.add(s);
+    _changed();
+    return s;
+  }
+
+  String? deleteStyleProfile(String id) {
+    final list = data.styleProfiles.where((s) => s.id == id).toList();
+    if (list.isEmpty || list.first.builtIn) return null;
+    data.styleProfiles.remove(list.first);
+    for (final p in data.projects) {
+      if (p.styleProfileId == id) p.styleProfileId = '';
+    }
+    final rec = TrashRecord(
+      id: newId('trash'),
+      kind: TrashKind.styleProfile,
+      title: list.first.name,
+      payload: {'style': list.first.toJson()},
+    );
+    data.trash.insert(0, rec);
+    _changed();
+    return rec.id;
+  }
+
+  void setProjectStyle(String projectId, String styleId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.styleProfileId = styleId;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  // -------------------------------------------------------------------------
+  // 回收站
+  // -------------------------------------------------------------------------
+
+  void _autoCleanTrash() {
+    final days = data.settings.trashAutoCleanDays;
+    if (days <= 0) return;
+    final cutoff = DateTime.now().subtract(Duration(days: days));
+    final before = data.trash.length;
+    data.trash.removeWhere((t) => t.deletedAt.isBefore(cutoff));
+    if (data.trash.length != before) _dirty = true;
+  }
+
+  Future<void> restoreTrash(String trashId) async {
+    final idx = data.trash.indexWhere((t) => t.id == trashId);
+    if (idx < 0) return;
+    final rec = data.trash[idx];
+    final payload = rec.payload;
+    var ok = false;
+    switch (rec.kind) {
+      case TrashKind.document:
+        final proj = Project.fromJson(payload);
+        data.projects.removeWhere((p) => p.id == proj.id);
+        data.projects.insert(0, proj);
+        ok = true;
+        break;
+      case TrashKind.chapter:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['chapter'] != null) {
+          final ch = Chapter.fromJson(jMap(payload['chapter']));
+          if (!p.chapters.any((c) => c.id == ch.id)) {
+            ch.order = p.chapters.fold<int>(-1, (m, c) => c.order > m ? c.order : m) + 1;
+            p.chapters.add(ch);
+          }
+          for (final raw in jList(payload['blocks'])) {
+            final b = Block.fromJson(raw);
+            if (!p.blocks.any((x) => x.id == b.id)) p.blocks.add(b);
+          }
+          p.updatedAt = DateTime.now();
+          ok = true;
+        }
+        break;
+      case TrashKind.outlineItem:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['item'] != null) {
+          final o = OutlineItem.fromJson(jMap(payload['item']));
+          if (!p.outline.any((x) => x.id == o.id)) {
+            o.order = p.outline.length;
+            p.outline.add(o);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.block:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['block'] != null) {
+          final b = Block.fromJson(jMap(payload['block']));
+          if (!p.blocks.any((x) => x.id == b.id)) {
+            if (p.chapterById(b.chapterId) == null) {
+              if (p.chapters.isEmpty) {
+                p.chapters.add(Chapter(id: newId('ch'), title: '正文', order: 0));
+              }
+              b.chapterId = p.chapters.first.id;
+            }
+            b.order = p
+                    .blocksOfChapter(b.chapterId)
+                    .fold<int>(-1, (m, x) => x.order > m ? x.order : m) +
+                1;
+            p.blocks.add(b);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.annotation:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['annotation'] != null) {
+          final a = Annotation.fromJson(jMap(payload['annotation']));
+          if (!p.annotations.any((x) => x.id == a.id)) {
+            p.annotations.insert(0, a);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.proposal:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['proposal'] != null) {
+          final prop = RevisionProposal.fromJson(jMap(payload['proposal']));
+          if (!p.proposals.any((x) => x.id == prop.id)) {
+            p.proposals.insert(0, prop);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.material:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['material'] != null) {
+          final m = Material.fromJson(jMap(payload['material']));
+          if (!p.materials.any((x) => x.id == m.id)) {
+            p.materials.insert(0, m);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.snapshot:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['snapshot'] != null) {
+          final s = RevisionSnapshot.fromJson(jMap(payload['snapshot']));
+          if (!p.snapshots.any((x) => x.id == s.id)) {
+            p.snapshots.add(s);
+            p.snapshots.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.planItem:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['item'] != null) {
+          final i = PlanItem.fromJson(jMap(payload['item']));
+          if (!p.planItems.any((x) => x.id == i.id)) {
+            p.planItems.insert(0, i);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.memory:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['memory'] != null) {
+          final m = MemorySummary.fromJson(jMap(payload['memory']));
+          if (!p.memories.any((x) => x.id == m.id)) {
+            p.memories.add(m);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.inspiration:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['item'] != null) {
+          final x = InspirationCard.fromJson(jMap(payload['item']));
+          if (!p.inspirations.any((e) => e.id == x.id)) {
+            p.inspirations.insert(0, x);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.character:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['item'] != null) {
+          final x = CharacterCard.fromJson(jMap(payload['item']));
+          if (!p.characters.any((e) => e.id == x.id)) {
+            p.characters.add(x);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.timelineEvent:
+        final p = projectById(rec.projectId);
+        if (p != null && payload['item'] != null) {
+          final x = TimelineEvent.fromJson(jMap(payload['item']));
+          if (!p.timeline.any((e) => e.id == x.id)) {
+            p.timeline.add(x);
+            p.updatedAt = DateTime.now();
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.skill:
+        if (payload['skill'] != null) {
+          final s = Skill.fromJson(jMap(payload['skill']));
+          s.builtIn = false;
+          if (!data.skills.any((x) => x.id == s.id)) {
+            data.skills.add(s);
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.skillPreset:
+        if (payload['preset'] != null) {
+          final s = SkillPreset.fromJson(jMap(payload['preset']));
+          s.builtIn = false;
+          if (!data.skillPresets.any((x) => x.id == s.id)) {
+            data.skillPresets.add(s);
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.requirementTemplate:
+        if (payload['template'] != null) {
+          final t = RequirementTemplate.fromJson(jMap(payload['template']));
+          t.builtIn = false;
+          if (!data.requirementTemplates.any((x) => x.id == t.id)) {
+            data.requirementTemplates.add(t);
+            ok = true;
+          }
+        }
+        break;
+      case TrashKind.styleProfile:
+        if (payload['style'] != null) {
+          final s = StyleProfile.fromJson(jMap(payload['style']));
+          s.builtIn = false;
+          if (!data.styleProfiles.any((x) => x.id == s.id)) {
+            data.styleProfiles.add(s);
+            ok = true;
+          }
+        }
+        break;
+    }
+    if (!ok) {
+      toast('无法恢复：原文档可能已不存在');
+      return;
+    }
+    data.trash.removeAt(idx);
+    _changed();
+    toast('已恢复${rec.kind.label}');
+  }
+
+  Future<void> restoreTrashBatch(List<String> ids) async {
+    for (final id in ids) {
+      await restoreTrash(id);
+    }
+  }
+
+  void purgeTrash(String id) {
+    data.trash.removeWhere((t) => t.id == id);
+    _changed();
+  }
+
+  void emptyTrash() {
+    data.trash.clear();
+    _changed();
+    toast('回收站已清空');
+  }
+
+  // -------------------------------------------------------------------------
+  // 备份 / 导入 / 导出
+  // -------------------------------------------------------------------------
+
+  Uint8List exportProjectsZip(List<String> projectIds,
+      {bool includeConfig = false}) {
+    final list = <Project>[];
+    for (final id in projectIds) {
+      final p = projectById(id);
+      if (p != null) list.add(p);
+    }
+    Map<String, dynamic>? cfg;
+    if (includeConfig) {
+      cfg = sanitizedConfig(
+        providers: data.providers,
+        models: data.models,
+        routes: data.routes,
+        skills: data.skills,
+        skillPresets: data.skillPresets,
+      );
+    }
+    return buildProjectBackupZip(list, config: cfg);
+  }
+
+  void importBackupBytes(Uint8List bytes) {
+    try {
+      final bundle = parseProjectBackupZip(bytes);
+      var count = 0;
+      for (final p in bundle.projects) {
+        final idx = data.projects.indexWhere((x) => x.id == p.id);
+        if (idx >= 0) {
+          data.projects[idx] = p;
+        } else {
+          data.projects.add(p);
+        }
+        count++;
+      }
+      final cfg = bundle.config;
+      if (cfg != null) {
+        final text = jsonEncode(cfg);
+        // 仅在包含配置内容时导入
+        if (cfg['providers'] is List) importConfigJson(text);
+      }
+      _changed();
+      toast('已导入恢复 $count 个项目${cfg != null ? '（配置已合并，API Key 需重新填写）' : ''}');
+    } catch (e) {
+      toast('备份恢复失败：${e is FormatException ? e.message : '文件格式不正确'}');
+    }
+  }
+
+  Uint8List exportReviewZip(String projectId) {
+    final p = projectById(projectId);
+    if (p == null) throw const FormatException('项目不存在');
+    return buildReviewZip(p);
+  }
+
+  // -------------------------------------------------------------------------
+  // 设置
+  // -------------------------------------------------------------------------
+
+  void updateSettings(AppSettings settings) {
+    data.settings = settings;
+    _changed();
+  }
+
+  // -------------------------------------------------------------------------
+  // 任务队列（串行执行、可取消、可重试）
+  // -------------------------------------------------------------------------
+
+  bool get hasActiveTasks => queue.any((j) => j.active);
+
+  Future<T?> runTask<T>({
+    required AiTask task,
+    required String title,
+    String projectId = '',
+    required Future<T> Function(CancelToken cancel) work,
+  }) {
+    final job = TaskQueueItem(
+      id: newId('job'),
+      task: task,
+      title: title,
+      projectId: projectId,
+    );
+    queue.insert(0, job);
+    final completer = Completer<T?>();
+    final token = CancelToken();
+    _tokens[job.id] = token;
+    notifyListeners();
+
+    Future<void> execute(CancelToken tk) async {
+      if (job.status == QueueStatus.cancelled) {
+        if (!completer.isCompleted) completer.complete(null);
+        return;
+      }
+      job.status = QueueStatus.running;
+      job.error = '';
+      job.errorKind = AiErrorKind.none;
+      job.finishedAt = null;
+      notifyListeners();
+      try {
+        final value = await work(tk);
+        job.status = QueueStatus.success;
+        job.finishedAt = DateTime.now();
+        notifyListeners();
+        if (!completer.isCompleted) completer.complete(value);
+      } on AiError catch (e) {
+        if (e.kind == AiErrorKind.cancelled || tk.isCancelled) {
+          job.status = QueueStatus.cancelled;
+          job.error = '已取消';
+        } else {
+          job.status = QueueStatus.failed;
+          job.error = e.message;
+          job.errorKind = e.kind;
+          toast('「$title」失败（${e.kind.label}）：${e.message}');
+        }
+        job.finishedAt = DateTime.now();
+        notifyListeners();
+        if (!completer.isCompleted) completer.complete(null);
+      } catch (e) {
+        if (tk.isCancelled) {
+          job.status = QueueStatus.cancelled;
+          job.error = '已取消';
+        } else {
+          job.status = QueueStatus.failed;
+          job.error = e is FormatException ? e.message : '$e';
+          job.errorKind = AiErrorKind.unknown;
+          toast('「$title」失败：${job.error}');
+        }
+        job.finishedAt = DateTime.now();
+        notifyListeners();
+        if (!completer.isCompleted) completer.complete(null);
+      } finally {
+        if (identical(_tokens[job.id], tk)) _tokens.remove(job.id);
+      }
+    }
+
+    _retryFns[job.id] = () {
+      final nt = CancelToken();
+      _tokens[job.id] = nt;
+      job.status = QueueStatus.queued;
+      job.error = '';
+      job.errorKind = AiErrorKind.none;
+      notifyListeners();
+      _chain = _chain.then((_) => execute(nt));
+    };
+    _chain = _chain.then((_) => execute(token));
+    return completer.future;
+  }
+
+  void cancelTask(String jobId) {
+    final token = _tokens[jobId];
+    token?.cancel();
+    for (final job in queue) {
+      if (job.id == jobId && job.status == QueueStatus.queued) {
+        job.status = QueueStatus.cancelled;
+        job.error = '已取消';
+        notifyListeners();
+      }
+    }
+  }
+
+  void retryTask(String jobId) {
+    final fn = _retryFns[jobId];
+    if (fn == null) return;
+    fn();
+  }
+
+  void clearFinishedTasks() {
+    queue.removeWhere((j) => !j.active);
+    notifyListeners();
+  }
+}
