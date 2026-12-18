@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>曦城学 · AI 辅助写作</title>
+<meta name="description" content="曦城学 —— 只面向个人使用的 AI 辅助写作 App：审题、大纲、正文、修订提案、手改锁定、精修、检查、导出。">
+<style>
+  :root {
+    --ink: #20363c;
+    --ink-deep: #16282d;
+    --ink-soft: #2c4c54;
+    --paper: #faf4e5;
+    --paper-dim: #efe6d2;
+    --coral: #ee7a54;
+    --coral-deep: #d85f3a;
+    --gold: #e4be7e;
+    --text: #22333a;
+    --muted: #64757b;
+    --line: rgba(32, 54, 60, .12);
+    --radius: 22px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    color: var(--text);
+    background:
+      radial-gradient(1200px 600px at 85% -10%, rgba(238, 122, 84, .16), transparent 60%),
+      radial-gradient(900px 500px at -10% 20%, rgba(44, 76, 84, .12), transparent 60%),
+      var(--paper);
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 20px; }
+  /* 顶部 */
+  .hero {
+    background: linear-gradient(160deg, var(--ink-soft), var(--ink) 55%, var(--ink-deep));
+    color: var(--paper);
+    border-radius: 0 0 38px 38px;
+    padding: 40px 0 56px;
+    position: relative;
+    overflow: hidden;
+  }
+  .hero::after {
+    content: "";
+    position: absolute; right: -80px; top: -110px;
+    width: 320px; height: 320px;
+    background: radial-gradient(circle, rgba(238,122,84,.5), transparent 65%);
+    pointer-events: none;
+  }
+  .hero .wrap { display: flex; gap: 26px; align-items: center; flex-wrap: wrap; }
+  .app-icon {
+    width: 104px; height: 104px; border-radius: 26px;
+    box-shadow: 0 18px 40px rgba(0,0,0,.32);
+    flex: 0 0 auto;
+  }
+  .hero-text { flex: 1 1 300px; min-width: 240px; position: relative; z-index: 1; }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-size: 12px; letter-spacing: .16em;
+    color: var(--gold); margin-bottom: 8px;
+    text-transform: uppercase;
+  }
+  .eyebrow::before { content: ""; width: 22px; height: 1px; background: var(--gold); }
+  h1 { margin: 0 0 8px; font-size: clamp(30px, 6vw, 44px); letter-spacing: .04em; font-weight: 700; }
+  .tagline { margin: 0; color: rgba(250,244,229,.82); font-size: 15px; max-width: 520px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .badge {
+    font-size: 12px; padding: 4px 11px; border-radius: 999px;
+    border: 1px solid rgba(250,244,229,.25);
+    color: rgba(250,244,229,.86);
+    background: rgba(250,244,229,.06);
+  }
+  /* 下载区 */
+  .download {
+    margin-top: -28px;
+    position: relative;
+    z-index: 2;
+  }
+  .card {
+    background: #fffdf8;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 20px 50px rgba(32,54,60,.12);
+    padding: 24px;
+  }
+  .card h2 { margin: 0 0 4px; font-size: 20px; }
+  .card .sub { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  .btns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .btn {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-decoration: none; text-align: center;
+    padding: 14px 10px; border-radius: 16px;
+    border: 1px solid var(--line);
+    background: var(--paper);
+    color: var(--ink);
+    transition: transform .15s ease, box-shadow .15s ease;
+    min-height: 74px;
+  }
+  .btn:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(32,54,60,.12); }
+  .btn.primary {
+    background: linear-gradient(145deg, var(--coral), var(--coral-deep));
+    border-color: transparent; color: #fff;
+    box-shadow: 0 12px 26px rgba(216,95,58,.32);
+  }
+  .btn .t { font-weight: 700; font-size: 15px; }
+  .btn .d { font-size: 11px; opacity: .78; margin-top: 2px; }
+  .meta {
+    display: flex; flex-wrap: wrap; gap: 8px 18px;
+    margin-top: 16px; font-size: 12px; color: var(--muted);
+  }
+  .meta code {
+    background: rgba(32,54,60,.06); padding: 2px 7px; border-radius: 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+  }
+  .install { margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .install summary { cursor: pointer; color: var(--ink-soft); font-weight: 600; }
+  .install ol { margin: 10px 0 0; padding-left: 20px; }
+  .install li { margin: 4px 0; }
+  /* 特性 */
+  section { margin-top: 34px; }
+  h2.sec { font-size: 19px; margin: 0 0 14px; display: flex; align-items: center; gap: 10px; }
+  h2.sec::before { content: ""; width: 6px; height: 18px; border-radius: 3px; background: var(--coral); }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .feat {
+    background: rgba(255,253,248,.78);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 16px 16px 14px;
+  }
+  .feat .num {
+    font-size: 11px; letter-spacing: .12em; color: var(--coral-deep); font-weight: 700;
+  }
+  .feat h3 { margin: 4px 0 6px; font-size: 15px; }
+  .feat p { margin: 0; font-size: 13px; color: var(--muted); }
+  .note {
+    margin-top: 22px; padding: 14px 16px; border-radius: 14px;
+    background: rgba(228,190,126,.16);
+    border: 1px solid rgba(228,190,126,.4);
+    font-size: 12.5px; color: #6b5630;
+  }
+  footer {
+    margin: 34px 0 30px; padding-top: 18px;
+    border-top: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 10px 18px; justify-content: space-between;
+    font-size: 12px; color: var(--muted);
+  }
+  footer a { color: var(--ink-soft); }
+  @media (max-width: 640px) {
+    .hero { padding: 28px 0 46px; border-radius: 0 0 28px 28px; }
+    .app-icon { width: 76px; height: 76px; border-radius: 20px; }
+    .btns { grid-template-columns: 1fr; }
+    .grid { grid-template-columns: 1fr; }
+    .card { padding: 18px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <img class="app-icon" src="icon.png" alt="曦城学 App 图标" width="104" height="104">
+    <div class="hero-text">
+      <div class="eyebrow">Xichengxue · AI Writing Studio</div>
+      <h1>曦城学</h1>
+      <p class="tagline">只为你一个人使用的 AI 辅助写作 App。审题、大纲、正文、修订提案、手改锁定、精修、检查与导出，AI 不直接覆盖你的原文。</p>
+      <div class="badges">
+        <span class="badge">Flutter · Android</span>
+        <span class="badge">BYOK · 多厂商模型</span>
+        <span class="badge">云端构建 · 自动发布</span>
+        <span class="badge">数据只存本机</span>
+      </div>
+    </div>
+  </div>
+  <div style="position:absolute;right:20px;top:18px;z-index:2"><a href="./" style="color:#faf4e5;font-size:13px;text-decoration:none;border:1px solid rgba(250,244,229,.3);padding:6px 12px;border-radius:999px">打开网页版 →</a></div>
+</header>
+
+<main class="wrap">
+
+  <div class="download">
+    <div class="card">
+      <h2>下载安装包</h2>
+      <p class="sub">每次 <code>main</code> 分支云端编译通过后，这里会自动更新为最新 APK。</p>
+      <div class="btns">
+        <a class="btn primary" href="https://github.com/qiuchen520/xichengxue/releases/download/apk-latest/xichengxue-arm64-v8a.apk">
+          <span class="t">下载 APK · arm64-v8a</span>
+          <span class="d">推荐 · 绝大多数手机</span>
+        </a>
+        <a class="btn" href="https://github.com/qiuchen520/xichengxue/releases/download/apk-latest/xichengxue-armeabi-v7a.apk">
+          <span class="t">下载 APK · armeabi-v7a</span>
+          <span class="d">较旧的 32 位设备</span>
+        </a>
+        <a class="btn" href="https://github.com/qiuchen520/xichengxue/releases/download/apk-latest/xichengxue-x86_64.apk">
+          <span class="t">下载 APK · x86_64</span>
+          <span class="d">模拟器 / 部分平板</span>
+        </a>
+      </div>
+      <div class="meta">
+        <span>版本：<code id="ver">1.0.0</code></span>
+        <span>最低系统：<code>Android 7.0 (API 24)</code></span>
+        <span>包名：<code>com.xichengxue.xichengxue</code></span>
+        <span><a href="https://github.com/qiuchen520/xichengxue/releases" target="_blank" rel="noopener">查看全部发布记录 ↗</a></span>
+      </div>
+      <details class="install">
+        <summary>安装说明（点开）</summary>
+        <ol>
+          <li>用手机浏览器点上面的「下载 APK · arm64-v8a」，下载完成后点开安装。</li>
+          <li>系统提示「未知来源应用」时，允许浏览器安装未知应用即可。</li>
+          <li>首次打开：进入 <b>我的 → API 设置</b>，添加厂商（OpenAI / DeepSeek / 通义千问 / Gemini / Ollama 等）并填入自己的 API Key；再到 <b>模型管理</b> 点「拉取模型」，启用想用的模型。</li>
+          <li>不配置 API 也能使用：大纲、正文块编辑、本地检查器、快照、回收站、导入导出、备份恢复都离线可用。</li>
+        </ol>
+      </details>
+    </div>
+  </div>
+
+  <section>
+    <h2 class="sec">核心能力</h2>
+    <div class="grid">
+      <div class="feat"><div class="num">01 · 审题与大纲</div><h3>先问清楚，再动笔</h3><p>年级 / 文体 / 字数 / 要求模板；AI 先反问 2-3 个关键问题；大纲卡片可增删、勾选、拖拽、改字、批注；整改只重生成被修改或批注的项。</p></div>
+      <div class="feat"><div class="num">02 · 修订提案</div><h3>AI 不直接覆盖原文</h3><p>改写、扩写、缩写、加例子、加古诗、换语气、加过渡都先形成 RevisionProposal；逐块接受 / 拒绝 / 部分接受 / 编辑提案，插入下划线、删除线、替换底色，块级·句级·词级粒度切换。</p></div>
+      <div class="feat"><div class="num">03 · 锁定与快照</div><h3>手改的块，AI 不碰</h3><p>块 / 章节锁定，精修默认跳过锁定块；接受提案前自动快照，可命名、对比、恢复；一键撤销本轮 AI 修改。</p></div>
+      <div class="feat"><div class="num">04 · API 与模型管理</div><h3>多厂商，动态拉取</h3><p>19 个厂商预设；添加 / 删除配置、测试连接、拉取模型、手动添加模型、合并去重、启用 / 隐藏、缓存最后拉取时间；按任务路由主备模型、温度、top_p、max_tokens、流式开关与成本统计。</p></div>
+      <div class="feat"><div class="num">05 · 检查与精修</div><h3>年级要求检查器</h3><p>字数 / 文体 / 结构 / 修辞 / 古诗 / 论点 checklist；错别字、标点、病句行内高亮；作文格预览；逻辑论据、重复句式、读者视角、评分雷达、去 AI 味、修改计划与复盘报告。</p></div>
+      <div class="feat"><div class="num">06 · 素材 · 版本 · 回收站</div><h3>可撤销的一切</h3><p>素材库与引用溯源（待核实 / 已核实）、修改计划待办、批注线程、灵感卡、人物卡、时间线、个人风格库；删除默认进统一回收站，5 秒撤销，支持批量与自动清理。</p></div>
+    </div>
+    <div class="note">
+      <b>关于密钥：</b>API Key 只保存在你手机的系统安全存储（flutter_secure_storage）里，不写入仓库、不写日志、导出配置时自动脱敏；本页面不收集任何数据。本项目为个人自用工具，仓库仅存放源码与安装包。
+    </div>
+  </section>
+
+  <footer>
+    <span>曦城学 · 云端构建由 GitHub Actions 完成</span>
+    <span>
+      <a href="https://github.com/qiuchen520/xichengxue" target="_blank" rel="noopener">GitHub 仓库</a>
+      ·
+      <a href="https://github.com/qiuchen520/xichengxue/actions" target="_blank" rel="noopener">构建记录</a>
+      ·
+      <a href="https://github.com/qiuchen520/xichengxue/releases" target="_blank" rel="noopener">发布页</a>
+    </span>
+  </footer>
+</main>
+
+<script>
+  // 从 Release 页面拿不到版本号时静默失败；版本号由构建脚本写入 version.txt。
+  fetch('version.txt', {cache: 'no-store'}).then(function (r) { return r.ok ? r.text() : ''; })
+    .then(function (t) { if (t && t.trim()) document.getElementById('ver').textContent = t.trim(); })
+    .catch(function () {});
+</script>
+</body>
+</html>

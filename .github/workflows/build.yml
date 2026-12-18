@@ -10,11 +10,11 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   android:
-    name: Analyze, test & build APK
+    name: Android · Analyze, test & build APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -89,3 +89,100 @@ jobs:
           path: build/app/outputs/flutter-apk/*.apk
           if-no-files-found: error
           retention-days: 30
+
+  web:
+    name: Web · Build Flutter web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.35.7"
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build web (Flutter → HTML/JS，本地打包 CanvasKit)
+        run: flutter build web --release --base-href /xichengxue/ --no-web-resources-cdn
+
+      - name: Write version.txt
+        run: |
+          VERSION=$(grep -E '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//' | tr -d '"')
+          echo "$VERSION" > build/web/version.txt
+
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xichengxue-web
+          path: build/web
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish · Release APK + GitHub Pages
+    needs: [android, web]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download APK artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: xichengxue-apk
+          path: apk
+
+      - name: Download web artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: xichengxue-web
+          path: site
+
+      - name: Rename APK files
+        run: |
+          cd apk
+          mv app-arm64-v8a-release.apk xichengxue-arm64-v8a.apk
+          mv app-armeabi-v7a-release.apk xichengxue-armeabi-v7a.apk
+          mv app-x86_64-release.apk xichengxue-x86_64.apk
+          ls -lh
+
+      - name: Publish latest APK to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: 曦城学 · 最新安装包
+          body: |
+            曦城学 最新自动构建安装包（每次 main 分支构建成功后自动更新）。
+
+            - 网页版： https://qiuchen520.github.io/xichengxue/
+            - 下载页： https://qiuchen520.github.io/xichengxue/download.html
+            - 本次构建：[${{ github.sha }}](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
+
+            arm64-v8a 适用于绝大多数安卓手机；armeabi-v7a 适用于较旧的 32 位设备；x86_64 适用于模拟器。
+          files: apk/*.apk
+          overwrite_files: true
+          make_latest: true
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
