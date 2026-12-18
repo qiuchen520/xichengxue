@@ -1,0 +1,31 @@
+name: xichengxue
+description: "曦城学 · 只面向个人使用的 AI 辅助写作 App（写作 / 审阅 / 精修 / 导出）"
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.6.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  provider: ^6.1.2
+  http: ^1.2.2
+  path_provider: ^2.1.5
+  path: ^1.9.0
+  shared_preferences: ^2.3.3
+  flutter_secure_storage: ^9.2.4
+  file_picker: ^8.1.7
+  share_plus: ^10.1.4
+  archive: ^3.6.1
+  xml: ^6.5.0
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

@@ -1,0 +1,23 @@
+# Flutter / Dart 产物
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+.vscode/
+
+# 云端生成
+android/
+ci_scaffold/
+*.jks
+*.keystore
+*.p12
+key.properties
+
+# 系统
+.DS_Store
+*.log
