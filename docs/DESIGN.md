@@ -175,6 +175,30 @@ XichengxueApp (MaterialApp + ChangeNotifierProvider<AppState> + 主题/缩放)
 - 配色：`theme.dart` 新增 `PaletteSpec`、`palettePresets`（6 套）、`buildPalette()`，`AppSettings.paletteId`；`showPaletteSheet` 在首页与设置可用。
 - 正文页移除底部 9 个胶囊；`showToolsSheet` 网格面板；正文工具条改为 `_pillBtn`（AI 精修 / AI 优化 / 工具 / 多选）。
 
+## 10.3 v1.3 增量：AI 对话与文档协作（文档操作台）
+
+需求 → 实现映射：
+
+| 需求 | 实现 |
+| --- | --- |
+| 1 模式切换（默认编辑；聊天不改文档） | `ChatMode`、`Project.chatMode`；`AppState._runChatTurn` 按模式分流：chat 不调用提案与批阅；edit/suggest 才生成提案；review 只做批阅；`setChatMode` 持久化 |
+| 2 双向绑定 | `ChatMessage.refBlockIds` + `parseBlockRefs`（`【块N】` / `[块N]` / `@块N`）；`AiStudioScreen` 块高亮、点块定位（过滤到相关消息）、消息 `【块N】` 弹出跳文档；`body_tab` 选区浮动条 + `blocksForSelection` |
+| 3 提案卡 | AI 消息存 `proposalIds`，`_ProposalCard` 展示 `InlineDiffView` + 理由 + 接受 / 拒绝 / 改一改（`rejectAndRevise`）/ 部分接受（`ProposalReviewScreen`）；点卡 → 作文块内实时预览并可直接接受；接受走 `applyProposal`（快照 + 即时更新 + 状态） |
+| 4 主动批阅 | `ReviewRequest`（`Project.reviews`）、`reviewsFromLocalChecks`、`AiTasks.reviewBlocks`、`AppState._generateReviews`；`acceptReview` 自动替换 / 标记核实 / 仅标记，`acceptReviews` / `rejectReviews` 批量；按类型筛选、块内批阅气泡与 `showReviewQueueSheet` |
+| 5 问题卡 | `AiQuestion`（single / multi / fill / confirm / material）、`AiTasks.chatPlan`（0–5 个）、`_QuestionGroupCard`；跳过 / 稍后 / 部分回答；挂起任务状态 `QueueStatus.waitingInput` |
+| 6 汇总与一键提交 | 「只看问题」视图汇总所有问题组；顶部横幅「AI 正在等你回答 N 个问题」；`submitAnswers` 未答按跳过并恢复挂起任务；已回复后可改答案重提（新回合） |
+| 7 挂起恢复 | `TaskSuspended` 哨兵 + `runTask` 识别 → `waitingInput`（不占用串行队列）；`resumeTask`；`cancelTask` 取消等待并跳过问题；状态条显示进行中 / 等待回答 / 等待批阅 / 失败 / 已取消；多任务串行不覆盖 |
+| 8 工具可见 | `ToolCall` 存于 `ChatMessage.tools`；`_ToolCallsView` 展开查看调用中 / 成功 / 失败 / 摘要 / 失败原因；工具结果只入 UI，不进提示词人格；`chatReply` 系统提示声明工具结果仅作数据 |
+| 9 上下文范围 | 顶部「AI 正在看：当前块 / 当前章节 / 全文 / 选中块+素材」；`buildContext(scopeMode: blockIds: chapterId:)`；全文 > 24 块只带每块首句摘要 + 当前块 / 勾选块全文 |
+| 10 主动程度 | `Proactivity`、`AppSettings.proactivity`；quiet：不规划提问、不主动批阅；normal：只收本地「必须改」；active：全量本地 + AI 批阅；编辑 / 建议才规划提问；设置页与操作台顶部可切换 |
+| 11 快捷指令 / 选项 / 筛选 | `_commands`（/改这段 /加古诗 /评价 /精修 /批阅，自动切模式）；`SelectionArea` 浮动条 + 系统选区菜单；筛选 全部 / 只看提案 / 只看批阅 / 只看问题 / 只看消息 |
+| 12 版本关联 / 导出 | `ChatMessage.snapshotId`（发送时 `_snapshotForChat` 去重保存）→ `rollbackToMessage`；`chatToMarkdown` / `reviewsToMarkdown`；操作台导出菜单 |
+| 13 模型 / 深度思考 | 复用 `showModelPicker`、`chatModelKey/chatDeepThink`；`modelSupportsDeepThink` 判断并在不可用 / 不支持时提示；`_ReasoningBlock` 默认折叠、可关闭；推理单独存 `reasoning` 不写入正文 |
+| 14 消息状态 | `ChatMessage.status`：streaming / done / cancelled / error + `error`；流式草稿；取消保留已生成内容；`retryChatMessage` 复用同回合重试，不重复用户消息 |
+
+新增文件：`lib/services/collab.dart`（块引用解析、选区→块、本地批阅映射、对话 / 批阅清单导出、深度思考支持判断）；`test/collab_test.dart`。
+主要改动：`models.dart`、`ai_tasks.dart`（`chatPlan` / `reviewBlocks` / `chatReply(mode, answers)` / `suggestRevisions(requireAll, extra)`）、`app_state.dart`（`_runChatTurn` 替代原 `sendChatMessage`、批阅 / 问题 / 回滚 / 重试 / 主动程度）、`ai_chat_screen.dart`（重写）、`body_tab.dart`（选区条、批阅气泡、批阅入口）、`editor_screen.dart`（任务条等待态）、`misc_screens.dart`（主动程度设置）、`test/`。
+
 ## 11. 给代码生成 AI 的第二轮提示词（按模块迭代用）
 
 ```text

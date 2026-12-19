@@ -9,13 +9,14 @@ import '../models/models.dart';
 import '../services/ai_client.dart';
 import '../services/ai_tasks.dart';
 import '../services/checkers.dart';
+import '../services/collab.dart';
 import '../services/diff.dart';
 import '../services/import_export.dart';
 import '../services/key_store.dart';
 import '../services/templates.dart';
 
 /// 队列任务状态。
-enum QueueStatus { queued, running, success, failed, cancelled }
+enum QueueStatus { queued, running, success, failed, cancelled, waitingInput }
 
 extension QueueStatusX on QueueStatus {
   String get label => switch (this) {
@@ -24,6 +25,7 @@ extension QueueStatusX on QueueStatus {
         QueueStatus.success => '已完成',
         QueueStatus.failed => '失败',
         QueueStatus.cancelled => '已取消',
+        QueueStatus.waitingInput => '等待回答',
       };
 }
 
@@ -39,6 +41,9 @@ class TaskQueueItem {
   DateTime createdAt;
   DateTime? finishedAt;
 
+  /// 对话回合 id（用户消息 id）：挂起 / 恢复按它找回问题与用户消息。
+  String turnId;
+
   TaskQueueItem({
     required this.id,
     required this.task,
@@ -48,10 +53,19 @@ class TaskQueueItem {
     this.error = '',
     this.errorKind = AiErrorKind.none,
     DateTime? createdAt,
+    this.turnId = '',
   }) : createdAt = createdAt ?? DateTime.now();
 
   bool get active =>
       status == QueueStatus.queued || status == QueueStatus.running;
+
+  bool get waiting => status == QueueStatus.waitingInput;
+}
+
+/// 任务挂起标记：工作函数返回它时，任务进入「等待回答」，不阻塞后续任务。
+class TaskSuspended {
+  final String reason;
+  const TaskSuspended(this.reason);
 }
 
 /// 拉取模型的结果摘要（供模型管理页显示失败原因与缓存状态）。
@@ -2346,7 +2360,36 @@ class AppState extends ChangeNotifier {
     return '${s.name}：${s.features.join('、')}。示例：${_ex(s.sample, 120)}';
   }
 
-  String buildContext(Project p, {String? forBlockId}) {
+  List<Block> _scopeBlocks(Project p, String mode,
+      {String? forBlockId, List<String>? blockIds, String? chapterId}) {
+    final all = p
+        .sortedBlocks()
+        .where((b) => b.type != BlockType.image)
+        .toList();
+    switch (mode) {
+      case 'current':
+        final b = forBlockId == null ? null : p.blockById(forBlockId);
+        return (b == null || b.type == BlockType.image) ? const [] : [b];
+      case 'selected':
+        final ids = (blockIds ?? const <String>[]).toSet();
+        return all.where((b) => ids.contains(b.id)).toList();
+      case 'chapter':
+        var cid = chapterId ?? '';
+        if (cid.isEmpty && forBlockId != null) {
+          cid = p.blockById(forBlockId)?.chapterId ?? '';
+        }
+        if (cid.isEmpty) return all;
+        return all.where((b) => b.chapterId == cid).toList();
+      default:
+        return all;
+    }
+  }
+
+  String buildContext(Project p,
+      {String? forBlockId,
+      String? scopeMode,
+      List<String>? blockIds,
+      String? chapterId}) {
     final buf = StringBuffer();
     final r = p.requirement;
     buf.writeln('项目：${p.title}；年级：${r.grade}；文体：${r.genre}；目标字数：${r.wordCount}；题目：${r.topic.isEmpty ? '未填写' : r.topic}');
@@ -2370,12 +2413,45 @@ class AppState extends ChangeNotifier {
     }
     final sp = p.skillParams;
     buf.writeln('Skill 参数：范围=${sp.scope}；语气=${sp.tone}；长度=${sp.length > 0 ? '约 ${sp.length} 字' : '适中'}；是否产生提案=${sp.propose ? '是' : '否'}${sp.lockBlocks ? '；接受后锁定块' : ''}');
-    final blocks = scopedBlocks(p, forBlockId: forBlockId);
+    final allSorted = p.sortedBlocks();
+    final modeForContext = scopeMode ?? p.contextScope.mode;
+    final blocks = scopeMode == null
+        ? scopedBlocks(p, forBlockId: forBlockId)
+        : _scopeBlocks(p, scopeMode,
+            forBlockId: forBlockId, blockIds: blockIds, chapterId: chapterId);
     final total = p.blocks.where((b) => b.type != BlockType.image).length;
-    buf.writeln('上下文可见范围：${p.contextScope.mode == 'selected' ? '选中块' : (p.contextScope.mode == 'chapter' ? '当前章节' : '全文')}（本次提供 ${blocks.length} 个块，全文 ${total} 个块）');
-    if (blocks.isNotEmpty) {
+    final modeLabel = scopeMode == null
+        ? (p.contextScope.mode == 'selected'
+            ? '选中块'
+            : (p.contextScope.mode == 'chapter' ? '当前章节' : '全文'))
+        : chatScopeLabel(scopeMode);
+    buf.writeln('上下文可见范围：$modeLabel（本次提供 ${blocks.length} 个块，全文 $total 个块）');
+    // 长文（全文 > 24 块）：只带大纲式摘要 + 当前块/勾选块全文，避免把整篇塞进上下文。
+    final longDoc = modeForContext == 'full' && blocks.length > 24;
+    if (blocks.isNotEmpty && longDoc) {
+      buf.writeln('【长文摘要（全文 $total 块、约 ${p.wordCount} 字；只提供每块首句，完整正文只给当前块与勾选块）】');
+      for (var i = 0; i < allSorted.length; i++) {
+        final b = allSorted[i];
+        if (b.type == BlockType.image) continue;
+        final one = b.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+        final short = one.length > 46 ? '${one.substring(0, 46)}…' : one;
+        buf.writeln('[B${i + 1}｜${b.type.label}] $short');
+      }
+      final focusIds = <String>{
+        ...?blockIds,
+        if (forBlockId != null) forBlockId,
+      };
+      final keep =
+          allSorted.where((b) => focusIds.contains(b.id) && b.type != BlockType.image).toList();
+      if (keep.isNotEmpty) {
+        buf.writeln('【当前块与勾选块（完整正文）】');
+        for (final b in keep) {
+          final idx = allSorted.indexOf(b) + 1;
+          buf.writeln('[B$idx｜id=${b.id}｜${b.type.label}${b.tag.isEmpty ? '' : '｜标签:${b.tag}'}${b.isLocked ? '｜已锁定' : ''}] ${b.text}');
+        }
+      }
+    } else if (blocks.isNotEmpty) {
       buf.writeln('【正文块】');
-      final allSorted = p.sortedBlocks();
       for (final b in blocks) {
         final idx = allSorted.indexOf(b) + 1;
         buf.writeln('[B$idx｜id=${b.id}｜${b.type.label}${b.tag.isEmpty ? '' : '｜标签:${b.tag}'}${b.isLocked ? '｜已锁定' : ''}] ${b.text}');
@@ -2616,93 +2692,922 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  // ------------------------------ AI 对话 ------------------------------
+  // ------------------------------ AI 对话（文档操作台） ------------------------------
 
-  /// 发送一条对话消息；用户消息立即入历史，AI 回复成功后再追加（失败可重试，不会重复）。
+  /// 切换对话模式（聊天 / 建议 / 编辑 / 批阅）。
+  void setChatMode(String projectId, ChatMode mode) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.chatMode = mode.name;
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  /// 设置 AI 主动程度（安静 / 正常 / 积极）。
+  void setProactivity(Proactivity value) {
+    data.settings.proactivity = value.name;
+    _changed();
+    toast('AI 主动程度：${value.label} · ${value.hint}');
+  }
+
+  /// 发送一条对话消息；用户消息立即入历史，AI 回复流式写入流式草稿。
+  /// [mode] 为空时用项目当前对话模式；[scope] 为上下文范围 current | selected | chapter | full。
   Future<void> sendChatMessage(
     String projectId,
     String text, {
     List<String> selectedBlockIds = const [],
+    String scope = 'chapter',
+    String chapterId = '',
+    String focusBlockId = '',
+    String? mode,
     String? modelKeyOverride,
     bool? deepThink,
+    bool skipPlan = false,
   }) async {
     final p0 = projectById(projectId);
     if (p0 == null) return;
     final t = text.trim();
     if (t.isEmpty) return;
-    final useModelKey = modelKeyOverride ?? p0.chatModelKey;
+    final useMode = chatModeParse(mode ?? p0.chatMode);
+    if (modelKeyOverride != null) p0.chatModelKey = modelKeyOverride;
+    final focus = focusBlockId.isNotEmpty
+        ? focusBlockId
+        : (scope == 'current' && selectedBlockIds.isNotEmpty
+            ? selectedBlockIds.first
+            : '');
     final useDeepThink = deepThink ?? p0.chatDeepThink;
-    p0.chatHistory.add(ChatMessage(
+    final sorted = p0.sortedBlocks();
+    final refs = <String>{
+      ...parseBlockRefs(t, sorted),
+      ...selectedBlockIds,
+      if (focus.isNotEmpty) focus,
+    };
+    final snapId = _snapshotForChat(p0, '对话前：${_ex(t, 12)}');
+    final um = ChatMessage(
       id: newId('msg'),
       role: 'user',
       content: t,
+      mode: useMode.name,
+      status: 'done',
       selectedBlockIds: List<String>.of(selectedBlockIds),
+      refBlockIds: refs.toList(),
+      scope: scope,
+      chapterId: chapterId,
+      focusBlockId: focus,
+      snapshotId: snapId,
       deepThink: useDeepThink,
-    ));
+      skipPlan: skipPlan,
+    );
+    p0.chatHistory.add(um);
     p0.updatedAt = DateTime.now();
     _changed();
-    await runTask<void>(
+    await _enqueueChatTurn(projectId, um.id, 'AI 对话 · ${useMode.label}');
+  }
+
+  Future<void> _enqueueChatTurn(
+      String projectId, String turnId, String title) async {
+    await runTask<Object?>(
       task: AiTask.chat,
-      title: 'AI 对话',
+      title: title,
+      projectId: projectId,
+      turnId: turnId,
+      work: (cancel) => _runChatTurn(projectId, turnId, cancel),
+    );
+  }
+
+  /// 发送消息时的文档快照（同一状态复用，避免重复）；返回快照 id。
+  String _snapshotForChat(Project p, String title) {
+    final docJson = jsonEncode(p.captureDoc().toJson());
+    for (final s in p.snapshots) {
+      if (s.trigger == 'beforeChat') {
+        if (jsonEncode(s.doc.toJson()) == docJson) return s.id;
+        break;
+      }
+    }
+    return _snapshot(p, title, 'beforeChat')?.id ?? '';
+  }
+
+  String _answersTextOf(List<AiQuestion> qs) {
+    final buf = StringBuffer();
+    var i = 0;
+    for (final q in qs) {
+      if (q.status == 'pending') continue;
+      i++;
+      buf.writeln('$i. 问：${q.prompt}');
+      buf.writeln('   答：${q.status == 'skipped' ? '（跳过/未回答）' : q.answerText}');
+    }
+    return buf.toString().trim();
+  }
+
+  /// 某轮对话的问答文本（供 UI / 导出使用）。
+  String answersTextForTurn(String projectId, String turnId) {
+    final p = projectById(projectId);
+    if (p == null) return '';
+    return _answersTextOf(p.questions.where((q) => q.turnId == turnId).toList());
+  }
+
+  /// 某轮对话的问题列表。
+  List<AiQuestion> questionsForTurn(String projectId, String turnId) {
+    final p = projectById(projectId);
+    if (p == null) return const [];
+    return p.questions.where((q) => q.turnId == turnId).toList();
+  }
+
+  /// 对话范围对应的可处理块（跳过锁定 / 空块 / 图片 / 表格）。
+  List<Block> _chatTargets(Project p,
+      {required String scope,
+      required List<String> selected,
+      String? chapterId,
+      String focusId = ''}) {
+    var cid = (chapterId ?? '').trim();
+    if (cid.isEmpty) cid = p.contextScope.chapterId;
+    if (cid.isEmpty && focusId.isNotEmpty) {
+      cid = p.blockById(focusId)?.chapterId ?? '';
+    }
+    if (cid.isEmpty && p.chapters.isNotEmpty) cid = p.chapters.first.id;
+    return suggestTargets(
+      p.id,
+      scope: switch (scope) {
+        'current' => 'block',
+        'selected' => 'selected',
+        'chapter' => 'chapter',
+        _ => 'full',
+      },
+      blockId: focusId.isEmpty ? null : focusId,
+      chapterId: cid,
+      blockIds: selected,
+    );
+  }
+
+  /// 一个对话回合：读取上下文 →（提问规划）→ 流式回复 → 修订提案 / 批阅请求。
+  /// 返回 [TaskSuspended] 表示在等用户回答问题，任务挂起但不阻塞其他任务。
+  Future<Object?> _runChatTurn(
+      String projectId, String turnId, CancelToken cancel) async {
+    final p = projectById(projectId);
+    if (p == null) return null;
+    final uIdx =
+        p.chatHistory.indexWhere((m) => m.id == turnId && m.role == 'user');
+    if (uIdx < 0) return null;
+    final userMsg = p.chatHistory[uIdx];
+    final mode = chatModeParse(userMsg.mode);
+    final scope = userMsg.scope.isEmpty ? 'chapter' : userMsg.scope;
+    final proactivity = proactivityParse(data.settings.proactivity);
+    final selected = List<String>.of(userMsg.selectedBlockIds);
+    final focusId = userMsg.focusBlockId.isNotEmpty
+        ? userMsg.focusBlockId
+        : (scope == 'current' && selected.isNotEmpty ? selected.first : '');
+    final questions = p.questions.where((q) => q.turnId == turnId).toList();
+    final answersText = _answersTextOf(questions);
+    final tools = <ToolCall>[];
+    ToolCall tool(String name,
+        {String status = 'success',
+        String summary = '',
+        String detail = '',
+        String error = ''}) {
+      final t = ToolCall(
+        id: newId('tool'),
+        name: name,
+        status: status,
+        summary: summary,
+        detail: detail,
+        error: error,
+      );
+      tools.add(t);
+      return t;
+    }
+
+    final ctx = buildContext(
+      p,
+      scopeMode: scope,
+      blockIds: selected,
+      chapterId: userMsg.chapterId,
+      forBlockId: focusId.isEmpty ? null : focusId,
+    );
+    final targets = _chatTargets(p,
+        scope: scope,
+        selected: selected,
+        chapterId: userMsg.chapterId,
+        focusId: focusId);
+    tool('读取文档上下文',
+        summary: '${chatScopeLabel(scope)} · 可处理 ${targets.length} 块',
+        detail: '上下文 ${ctx.length} 字符；长文只带每块首句摘要 + 当前块/勾选块全文。');
+
+    // 1) 动手前规划：只在非聊天 / 非批阅、主动程度不为安静时，先问清关键信息。
+    if (!userMsg.skipPlan &&
+        questions.isEmpty &&
+        mode != ChatMode.chat &&
+        mode != ChatMode.review &&
+        proactivity != Proactivity.quiet &&
+        targets.isNotEmpty) {
+      try {
+        final plan = await tasks.chatPlan(
+          project: p,
+          request: userMsg.content,
+          context: ctx,
+          deepThink: userMsg.deepThink,
+          modelKeyOverride: p.chatModelKey.isEmpty ? null : p.chatModelKey,
+          cancel: cancel,
+          targets: targets,
+        );
+        if (plan.questions.isNotEmpty) {
+          final msgId = newId('msg');
+          final qs = <AiQuestion>[];
+          for (final q in plan.questions) {
+            final aq = AiQuestion(
+              id: newId('q'),
+              turnId: turnId,
+              messageId: msgId,
+              prompt: q.prompt,
+              kind: q.kind,
+              options: List<String>.of(q.options),
+              allowCustom: q.allowCustom,
+            );
+            p.questions.add(aq);
+            qs.add(aq);
+          }
+          tool('AI 规划',
+              summary: '需要先确认 ${qs.length} 个问题',
+              detail: qs.map((e) => '${questionKindLabel(e.kind)}：${e.prompt}').join('；'));
+          p.chatHistory.add(ChatMessage(
+            id: msgId,
+            role: 'ai',
+            content:
+                '动手之前，我想先确认 ${qs.length} 个问题。你可以回答、跳过或稍后再答；回答后点「提交并继续」，我就接着处理。',
+            mode: mode.name,
+            status: 'done',
+            replyTo: turnId,
+            scope: scope,
+            deepThink: userMsg.deepThink,
+            questionIds: qs.map((e) => e.id).toList(),
+            modelId: plan.meta.modelId,
+            tokens: plan.meta.totalTokens,
+            costUsd: plan.meta.costUsd,
+            tools: tools,
+          ));
+          p.updatedAt = DateTime.now();
+          _changed();
+          return TaskSuspended('等待你回答 ${qs.length} 个问题');
+        }
+        tool('AI 规划',
+            summary: '无需提问，直接开始',
+            detail: plan.meta.modelId.isEmpty ? '' : '规划模型：${plan.meta.modelId}');
+      } on AiError catch (e) {
+        if (e.kind == AiErrorKind.cancelled || cancel.isCancelled) rethrow;
+        tool('AI 规划', status: 'failed', summary: '提问规划失败，直接继续', error: e.message);
+      }
+    }
+
+    // 2) 流式回复草稿（失败 / 取消后保留消息，可重试；重试复用同一条）。
+    ChatMessage? reuse;
+    for (final m in p.chatHistory.reversed) {
+      if (m.role == 'ai' &&
+          m.replyTo == turnId &&
+          (m.status == 'error' || m.status == 'cancelled')) {
+        reuse = m;
+        break;
+      }
+    }
+    final aiMsg = reuse ?? ChatMessage(id: newId('msg'), role: 'ai', content: '');
+    if (reuse != null) p.chatHistory.remove(reuse);
+    aiMsg
+      ..role = 'ai'
+      ..content = ''
+      ..reasoning = ''
+      ..error = ''
+      ..status = 'streaming'
+      ..mode = mode.name
+      ..deepThink = userMsg.deepThink
+      ..replyTo = turnId
+      ..scope = scope
+      ..proposalIds = []
+      ..questionIds = []
+      ..refBlockIds = []
+      ..tools = [];
+    _chatDrafts[projectId] = aiMsg;
+    p.updatedAt = DateTime.now();
+    notifyListeners();
+
+    try {
+      final res = await tasks.chatReply(
+        project: p,
+        history: p.chatHistory,
+        context: ctx,
+        selectedBlockIds: [...selected, if (focusId.isNotEmpty) focusId],
+        deepThink: userMsg.deepThink,
+        modelKeyOverride: p.chatModelKey.isEmpty ? null : p.chatModelKey,
+        mode: mode.name,
+        answers: answersText,
+        onTextDelta: (delta) {
+          aiMsg.content += delta;
+          notifyListeners();
+        },
+        onReasoningDelta: (delta) {
+          aiMsg.reasoning += delta;
+          notifyListeners();
+        },
+        cancel: cancel,
+      );
+      _chatDrafts.remove(projectId);
+      final text = res.text.trim();
+      if (text.isEmpty) {
+        throw AiError(AiErrorKind.invalidOutput, 'AI 没有返回内容，可点重试');
+      }
+      aiMsg.content = text;
+      aiMsg.reasoning =
+          res.meta.reasoning.isNotEmpty ? res.meta.reasoning : aiMsg.reasoning.trim();
+      aiMsg.modelId = res.meta.modelId;
+      aiMsg.tokens = res.meta.totalTokens;
+      aiMsg.costUsd = res.meta.costUsd;
+      tool('生成回复',
+          summary: '${text.length} 字 · ${res.meta.modelId}',
+          detail: aiMsg.reasoning.isEmpty
+              ? '服务商未返回思考过程'
+              : '思考过程 ${aiMsg.reasoning.length} 字（折叠展示，不写入正文）');
+
+      final sortedNow = p.sortedBlocks();
+      final refs = <String>{
+        ...parseBlockRefs(text, sortedNow),
+        ...selected,
+        if (focusId.isNotEmpty) focusId,
+      };
+
+      // 3) 修订提案：编辑模式按指令改当前范围；建议模式只改确实需要的块。
+      if ((mode == ChatMode.edit || mode == ChatMode.suggest) &&
+          targets.isNotEmpty) {
+        try {
+          final sres = await tasks.suggestRevisions(
+            project: p,
+            targets: targets,
+            suggestion: userMsg.content,
+            context: ctx,
+            deepThink: userMsg.deepThink,
+            modelKeyOverride:
+                p.chatModelKey.isEmpty ? null : p.chatModelKey,
+            cancel: cancel,
+            requireAll: mode == ChatMode.edit,
+            extra: answersText,
+          );
+          final created = <String>[];
+          for (final it in sres.items) {
+            final block = p.blockById(it.blockId);
+            if (block == null || block.isLocked) continue;
+            final revised = it.revisedText.trim();
+            if (revised.isEmpty || revised == block.text.trim()) continue;
+            final dup = p.proposals.any((x) =>
+                x.status == ProposalStatus.pending &&
+                x.targetBlockId == block.id &&
+                x.revisedText.trim() == revised);
+            if (dup) continue;
+            final prop = RevisionProposal(
+              id: newId('prop'),
+              kind: ProposalKind.suggest,
+              targetBlockId: block.id,
+              title: it.title.trim().isEmpty ? '按你的话修改' : it.title.trim(),
+              reason: it.reason.trim().isEmpty
+                  ? '按你的指令：${_ex(userMsg.content, 40)}'
+                  : it.reason.trim(),
+              confidence: it.confidence,
+              originalText: block.text,
+              revisedText: revised,
+              hunks: buildHunks(block.text, revised, idPrefix: 'h'),
+              tokens: it == sres.items.first ? sres.meta.totalTokens : 0,
+              costUsd: it == sres.items.first ? sres.meta.costUsd : 0,
+              aiFlavor: false,
+              lockOnAccept: p.skillParams.lockBlocks,
+            );
+            p.proposals.insert(0, prop);
+            created.add(prop.id);
+            refs.add(block.id);
+          }
+          aiMsg.proposalIds = created;
+          aiMsg.tokens += sres.meta.totalTokens;
+          aiMsg.costUsd += sres.meta.costUsd;
+          tool('生成修订提案',
+              summary: created.isEmpty
+                  ? '没有需要改动的块'
+                  : '生成 ${created.length} 个修订提案（待接受）',
+              detail: created.isEmpty
+                  ? '${mode == ChatMode.edit ? '各块按指令改写后与原文一致' : 'AI 认为按这条指令不需要改'}'
+                  : '接受 / 拒绝 / 改一改 / 部分接受由你决定；接受后才写入正文。');
+        } on AiError catch (e) {
+          if (e.kind == AiErrorKind.cancelled || cancel.isCancelled) rethrow;
+          tool('生成修订提案',
+              status: 'failed', summary: '修订提案生成失败', error: e.message);
+        }
+      }
+
+      // 4) 主动批阅：安静不主动；正常只提明显问题；积极 / 批阅模式调用 AI 批阅。
+      final targetIds = targets.map((b) => b.id).toList();
+      final allowProactive =
+          mode == ChatMode.review || proactivity != Proactivity.quiet;
+      if (allowProactive && targetIds.isNotEmpty) {
+        final useAiReview =
+            mode == ChatMode.review || proactivity == Proactivity.active;
+        final n = await _generateReviews(
+          projectId,
+          targets: targets,
+          context: ctx,
+          turnId: turnId,
+          useLocal: true,
+          useAi: useAiReview,
+          onlyObviousLocal:
+              mode != ChatMode.review && proactivity == Proactivity.normal,
+          deepThink: userMsg.deepThink,
+          modelKeyOverride: p.chatModelKey.isEmpty ? null : p.chatModelKey,
+          cancel: cancel,
+          tools: tools,
+        );
+        if (n > 0) {
+          for (final rv in p.reviews) {
+            if (rv.turnId == turnId) refs.add(rv.blockId);
+          }
+        }
+      }
+
+      aiMsg
+        ..refBlockIds = refs.toList()
+        ..status = 'done'
+        ..tools = tools;
+      p.chatHistory.add(aiMsg);
+      p.updatedAt = DateTime.now();
+      _changed();
+      return null;
+    } on AiError catch (e) {
+      _chatDrafts.remove(projectId);
+      aiMsg
+        ..content = aiMsg.content.trim()
+        ..tools = tools;
+      if (e.kind == AiErrorKind.cancelled || cancel.isCancelled) {
+        aiMsg
+          ..status = 'cancelled'
+          ..error = '已取消';
+      } else {
+        aiMsg
+          ..status = 'error'
+          ..error = e.message;
+      }
+      p.chatHistory.add(aiMsg);
+      p.updatedAt = DateTime.now();
+      _changed();
+      rethrow;
+    } catch (e) {
+      _chatDrafts.remove(projectId);
+      aiMsg
+        ..content = aiMsg.content.trim()
+        ..status = 'error'
+        ..error = '$e'
+        ..tools = tools;
+      p.chatHistory.add(aiMsg);
+      p.updatedAt = DateTime.now();
+      _changed();
+      rethrow;
+    }
+  }
+
+  bool _addReviewIfNew(Project p, ReviewRequest r) {
+    final dup = p.reviews.any((x) =>
+        x.status == 'pending' &&
+        x.blockId == r.blockId &&
+        x.type == r.type &&
+        x.issue.trim() == r.issue.trim() &&
+        x.quote == r.quote);
+    if (dup) return false;
+    p.reviews.insert(0, r);
+    return true;
+  }
+
+  /// 生成批阅请求：本地规则（错别字 / 引用 / 口吻）与 AI 批阅（逻辑 / 口吻 / 引用）。
+  /// 只新增请求、不改正文；结果进入待批阅队列。工具调用记录在 [tools] 中（只展示）。
+  Future<int> _generateReviews(
+    String projectId, {
+    required List<Block> targets,
+    required String context,
+    String turnId = '',
+    bool useLocal = true,
+    bool useAi = false,
+    bool onlyObviousLocal = false,
+    bool deepThink = false,
+    String? modelKeyOverride,
+    CancelToken? cancel,
+    List<ToolCall>? tools,
+  }) async {
+    final cur = projectById(projectId);
+    if (cur == null) return 0;
+    var added = 0;
+    void addTool(String name, String status, String summary,
+        {String detail = '', String error = ''}) {
+      tools?.add(ToolCall(
+        id: newId('tool'),
+        name: name,
+        status: status,
+        summary: summary,
+        detail: detail,
+        error: error,
+      ));
+    }
+
+    final ids = targets.map((b) => b.id).toList();
+    if (useLocal) {
+      final local = reviewsFromLocalChecks(cur,
+          blockIds: ids, onlyObvious: onlyObviousLocal, turnId: turnId);
+      var n = 0;
+      for (final r in local) {
+        if (_addReviewIfNew(cur, r)) n++;
+      }
+      added += n;
+      addTool(
+        '规则批阅',
+        'success',
+        '发现 ${local.length} 条，新增 $n 条',
+        detail: local.isEmpty
+            ? '错别字、引用、口吻等本地规则未发现${onlyObviousLocal ? '明显' : ''}问题'
+            : local
+                .take(6)
+                .map((e) => '${e.typeLabel}：${e.issue}')
+                .join('；'),
+      );
+    }
+    if (useAi && targets.isNotEmpty) {
+      try {
+        final res = await tasks.reviewBlocks(
+          project: cur,
+          targets: targets,
+          context: context,
+          deepThink: deepThink,
+          modelKeyOverride: modelKeyOverride,
+          cancel: cancel,
+        );
+        var n = 0;
+        for (final it in res.items) {
+          final b = cur.blockById(it.blockId);
+          if (b == null || b.isLocked) continue;
+          var quote = it.quote;
+          var replacement = it.replacement;
+          var reason = it.reason.trim().isEmpty ? 'AI 批阅' : it.reason.trim();
+          if (quote.isNotEmpty && !b.text.contains(quote)) {
+            // 引用的原文片段对不上：不自动替换，只保留问题描述。
+            quote = '';
+            replacement = '';
+            reason = '$reason（AI 引用的片段与原文不一致，已改为仅提示，请手动定位）';
+          }
+          final r = ReviewRequest(
+            id: newId('rev'),
+            blockId: it.blockId,
+            type: it.type,
+            issue: it.issue,
+            quote: quote,
+            replacement: replacement,
+            reason: reason,
+            source: 'ai',
+            turnId: turnId,
+          );
+          if (_addReviewIfNew(cur, r)) n++;
+        }
+        added += n;
+        addTool(
+          'AI 批阅',
+          'success',
+          'AI 发现 ${res.items.length} 条，新增 $n 条',
+          detail: res.items.isEmpty
+              ? 'AI 未发现值得改的问题'
+              : res.items
+                  .take(6)
+                  .map((e) => '${reviewTypeLabel(e.type)}：${e.issue}')
+                  .join('；'),
+        );
+      } on AiError catch (e) {
+        if (e.kind == AiErrorKind.cancelled || (cancel?.isCancelled ?? false)) {
+          rethrow;
+        }
+        addTool('AI 批阅', 'failed', 'AI 批阅失败', error: e.message);
+      }
+    }
+    if (added > 0) {
+      cur.updatedAt = DateTime.now();
+      _changed();
+    }
+    return added;
+  }
+
+  // ------------------------------ 问题卡与答案 ------------------------------
+
+  void setQuestionAnswer(
+      String projectId, String questionId, List<String> answer) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.questions.where((q) => q.id == questionId).toList();
+    if (list.isEmpty) return;
+    final q = list.first;
+    q.answer = answer
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    q.status = q.answer.isEmpty ? 'pending' : 'answered';
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void skipQuestion(String projectId, String questionId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.questions.where((q) => q.id == questionId).toList();
+    if (list.isEmpty) return;
+    list.first
+      ..status = 'skipped'
+      ..answer = [];
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  void _skipQuestionsOfTurn(String projectId, String turnId) {
+    if (projectId.isEmpty || turnId.isEmpty) return;
+    final p = projectById(projectId);
+    if (p == null) return;
+    var changed = false;
+    for (final q in p.questions) {
+      if (q.turnId == turnId && q.status == 'pending') {
+        q.status = 'skipped';
+        changed = true;
+      }
+    }
+    if (changed) {
+      p.updatedAt = DateTime.now();
+      _changed();
+    }
+  }
+
+  /// 提交某一轮的问题答案并继续：有挂起任务就恢复它，否则作为修改回答后的新回合重提。
+  /// 未回答的问题按「跳过」处理（支持部分回答）。
+  Future<void> submitAnswers(String projectId, String turnId) async {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final qs = p.questions.where((q) => q.turnId == turnId).toList();
+    if (qs.isEmpty) return;
+    TaskQueueItem? waiting;
+    for (final j in queue) {
+      if (j.turnId == turnId && j.status == QueueStatus.waitingInput) {
+        waiting = j;
+        break;
+      }
+    }
+    if (waiting == null &&
+        queue.any((j) => j.turnId == turnId && j.active)) {
+      toast('AI 正在按你的回答处理，请稍候');
+      return;
+    }
+    var skipped = 0;
+    for (final q in qs) {
+      if (q.status == 'pending') {
+        q.status = 'skipped';
+        skipped++;
+      }
+    }
+    final origList = p.chatHistory
+        .where((m) => m.id == turnId && m.role == 'user')
+        .toList();
+    if (origList.isEmpty) {
+      toast('找不到对应的请求，可以重新发一条消息');
+      return;
+    }
+    final o = origList.first;
+    final answersText = _answersTextOf(qs);
+    p.updatedAt = DateTime.now();
+    if (waiting != null) {
+      p.chatHistory.add(ChatMessage(
+        id: newId('msg'),
+        role: 'user',
+        content: '（回答 AI 的问题）\n$answersText',
+        mode: o.mode,
+        status: 'done',
+        selectedBlockIds: List<String>.of(o.selectedBlockIds),
+        refBlockIds: List<String>.of(o.refBlockIds),
+        replyTo: turnId,
+        scope: o.scope,
+        chapterId: o.chapterId,
+        focusBlockId: o.focusBlockId,
+        deepThink: o.deepThink,
+        skipPlan: true,
+      ));
+      _changed();
+      toast(skipped > 0
+          ? '已提交回答（$skipped 个未回答按跳过处理），AI 继续处理…'
+          : '已提交回答，AI 继续处理…');
+      resumeTask(waiting.id);
+    } else {
+      final um = ChatMessage(
+        id: newId('msg'),
+        role: 'user',
+        content: '（修改回答后重新提交）\n$answersText\n\n请按更新后的回答继续刚才的请求：${o.content}',
+        mode: o.mode,
+        status: 'done',
+        selectedBlockIds: List<String>.of(o.selectedBlockIds),
+        refBlockIds: List<String>.of(o.refBlockIds),
+        scope: o.scope,
+        chapterId: o.chapterId,
+        focusBlockId: o.focusBlockId,
+        deepThink: o.deepThink,
+        skipPlan: true,
+        snapshotId: _snapshotForChat(p, '重新提交回答前'),
+      );
+      p.chatHistory.add(um);
+      _changed();
+      toast('已重新提交回答，AI 继续处理…');
+      await _enqueueChatTurn(projectId, um.id, 'AI 对话 · 补充回答');
+    }
+  }
+
+  // ------------------------------ 批阅请求 ------------------------------
+
+  /// 手动触发批阅（选区「让 AI 批阅」/ 批阅模式「立即批阅」）：本地规则 + AI 批阅。
+  Future<void> reviewScopeAction(
+    String projectId, {
+    List<String> blockIds = const [],
+    String scope = 'selected',
+    String chapterId = '',
+    String focusBlockId = '',
+  }) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final focus = focusBlockId.isNotEmpty
+        ? focusBlockId
+        : (scope == 'current' && blockIds.isNotEmpty ? blockIds.first : '');
+    final targets = _chatTargets(p0,
+        scope: scope, selected: blockIds, chapterId: chapterId, focusId: focus);
+    if (targets.isEmpty) {
+      toast('这个范围里没有可批阅的块（锁定 / 空块 / 表格图片会跳过）');
+      return;
+    }
+    final deepThink = p0.chatDeepThink;
+    final useModelKey = p0.chatModelKey.isEmpty ? null : p0.chatModelKey;
+    await runTask<void>(
+      task: AiTask.gradeCheck,
+      title: 'AI 批阅（${targets.length} 块）',
       projectId: projectId,
       work: (cancel) async {
         final cur = projectById(projectId);
         if (cur == null) return;
-        // 流式草稿：写时逐块显示，成功后再落到 chatHistory；失败/取消则丢弃，
-        // 重试不会重复（用户消息已在历史里）。
-        final draft = ChatMessage(
-          id: newId('msg'),
-          role: 'ai',
-          content: '',
-          deepThink: useDeepThink,
-        );
-        _chatDrafts[projectId] = draft;
-        notifyListeners();
-        try {
-          final res = await tasks.chatReply(
-            project: cur,
-            history: cur.chatHistory,
-            context: buildContext(cur),
-            selectedBlockIds: selectedBlockIds,
-            deepThink: useDeepThink,
-            modelKeyOverride: useModelKey.isEmpty ? null : useModelKey,
-            onTextDelta: (delta) {
-              draft.content += delta;
-              notifyListeners();
-            },
-            onReasoningDelta: (delta) {
-              draft.reasoning += delta;
-              notifyListeners();
-            },
-            cancel: cancel,
-          );
-          _chatDrafts.remove(projectId);
-          if (res.text.trim().isEmpty) {
-            notifyListeners();
-            toast('AI 没有返回内容，可重试');
-            return;
-          }
-          cur.chatHistory.add(ChatMessage(
-            id: draft.id,
-            role: 'ai',
-            content: res.text.trim(),
-            reasoning: res.meta.reasoning.isNotEmpty
-                ? res.meta.reasoning
-                : draft.reasoning.trim(),
-            modelId: res.meta.modelId,
-            tokens: res.meta.totalTokens,
-            costUsd: res.meta.costUsd,
-            deepThink: useDeepThink,
-          ));
-          cur.updatedAt = DateTime.now();
-          _changed();
-        } catch (e) {
-          _chatDrafts.remove(projectId);
-          notifyListeners();
-          rethrow;
+        final ids = targets.map((t) => t.id).toSet();
+        final now = cur
+            .sortedBlocks()
+            .where((b) =>
+                ids.contains(b.id) &&
+                !b.isLocked &&
+                b.type != BlockType.image &&
+                b.type != BlockType.table &&
+                b.text.trim().isNotEmpty)
+            .toList();
+        if (now.isEmpty) {
+          toast('目标块已变化，请重试');
+          return;
         }
+        final ctx = buildContext(cur,
+            scopeMode: scope,
+            blockIds: blockIds,
+            chapterId: chapterId,
+            forBlockId: focus.isEmpty ? null : focus);
+        final n = await _generateReviews(
+          projectId,
+          targets: now,
+          context: ctx,
+          turnId: '',
+          useLocal: true,
+          useAi: true,
+          onlyObviousLocal: false,
+          deepThink: deepThink,
+          modelKeyOverride: useModelKey,
+          cancel: cancel,
+        );
+        toast(n == 0 ? '批阅完成：没有发现新的问题' : '批阅完成：新增 $n 条待批阅请求');
       },
     );
+  }
+
+  /// 接受一条批阅请求：能自动替换就替换原文（先快照），引用类标记已核实，其余仅标记已处理。
+  String? acceptReview(String projectId, String reviewId) {
+    final p = projectById(projectId);
+    if (p == null) return '项目不存在';
+    final list = p.reviews.where((r) => r.id == reviewId).toList();
+    if (list.isEmpty) return '批阅请求不存在';
+    final r = list.first;
+    if (r.status != 'pending') return '这条批阅请求已经处理过了';
+    final block = p.blockById(r.blockId);
+    if (r.citationId.isNotEmpty) {
+      for (final c in p.citations) {
+        if (c.id == r.citationId) c.status = 'verified';
+      }
+      r.status = 'accepted';
+      p.updatedAt = DateTime.now();
+      _changed();
+      return null;
+    }
+    if (block != null && r.quote.isNotEmpty && r.replacement.isNotEmpty) {
+      if (block.isLocked) return '目标块已锁定，解锁后才能应用修改';
+      if (!block.text.contains(r.quote)) {
+        r.status = 'rejected';
+        p.updatedAt = DateTime.now();
+        _changed();
+        return '原文已变化，这条批阅请求不再适用，已自动拒绝';
+      }
+      _snapshot(p, '接受批阅前：${_ex(r.issue, 12)}', 'beforeAccept');
+      block.text = block.text.replaceFirst(r.quote, r.replacement);
+      block.updatedAt = DateTime.now();
+      block.source = 'ai';
+      block.verified = true;
+    }
+    r.status = 'accepted';
+    p.updatedAt = DateTime.now();
+    _changed();
+    return null;
+  }
+
+  void rejectReview(String projectId, String reviewId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.reviews.where((r) => r.id == reviewId).toList();
+    if (list.isEmpty || list.first.status != 'pending') return;
+    list.first.status = 'rejected';
+    p.updatedAt = DateTime.now();
+    _changed();
+  }
+
+  /// 批量接受待批阅请求；返回实际处理数量。
+  int acceptReviews(String projectId, Iterable<String> reviewIds) {
+    var n = 0;
+    for (final id in reviewIds.toList()) {
+      final err = acceptReview(projectId, id);
+      if (err == null) n++;
+    }
+    return n;
+  }
+
+  /// 批量拒绝待批阅请求；返回实际处理数量。
+  int rejectReviews(String projectId, Iterable<String> reviewIds) {
+    var n = 0;
+    for (final id in reviewIds.toList()) {
+      final p = projectById(projectId);
+      if (p == null) break;
+      final list = p.reviews.where((r) => r.id == id && r.status == 'pending');
+      if (list.isEmpty) continue;
+      list.first.status = 'rejected';
+      n++;
+    }
+    if (n > 0) {
+      final p = projectById(projectId);
+      if (p != null) {
+        p.updatedAt = DateTime.now();
+        _changed();
+      }
+    }
+    return n;
+  }
+
+  // ------------------------------ 消息状态 / 回滚 / 导出 ------------------------------
+
+  /// 重试失败或已取消的 AI 回复（复用同一回合，不重复用户消息）。
+  Future<void> retryChatMessage(String projectId, String messageId) async {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.chatHistory.where((m) => m.id == messageId).toList();
+    if (list.isEmpty) return;
+    final m = list.first;
+    if (m.role != 'ai' || m.replyTo.isEmpty) return;
+    final turnId = m.replyTo;
+    if (queue.any((j) => j.turnId == turnId && j.active)) {
+      toast('AI 还在处理这一轮，请稍候');
+      return;
+    }
+    p.chatHistory.removeWhere((x) =>
+        x.role == 'ai' &&
+        x.replyTo == turnId &&
+        (x.status == 'error' || x.status == 'cancelled'));
+    _changed();
+    await _enqueueChatTurn(projectId, turnId, 'AI 对话 · 重试');
+  }
+
+  /// 回滚到某条消息发送时的文档状态（消息关联的快照）。
+  void rollbackToMessage(String projectId, String messageId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    final list = p.chatHistory.where((m) => m.id == messageId).toList();
+    if (list.isEmpty) return;
+    var snapId = list.first.snapshotId;
+    if (snapId.isEmpty && list.first.replyTo.isNotEmpty) {
+      final turn = p.chatHistory
+          .where((m) => m.id == list.first.replyTo && m.role == 'user')
+          .toList();
+      if (turn.isNotEmpty) snapId = turn.first.snapshotId;
+    }
+    if (snapId.isEmpty) {
+      toast('这条消息没有关联的文档版本');
+      return;
+    }
+    final s = p.snapshotById(snapId);
+    if (s == null) {
+      toast('这条消息对应的快照已被清理，无法回滚');
+      return;
+    }
+    restoreSnapshot(projectId, snapId);
+    toast('已回滚到〈${_ex(list.first.content.replaceAll('\n', ' '), 14)}〉发送时的文档');
   }
 
   /// 设置 AI 对话 / AI 优化的模型覆盖（'' 表示自动）与深度思考开关。
@@ -2718,10 +3623,19 @@ class AppState extends ChangeNotifier {
   void clearChat(String projectId) {
     final p = projectById(projectId);
     if (p == null) return;
+    for (final j in queue) {
+      if (j.projectId == projectId && j.status == QueueStatus.waitingInput) {
+        j.status = QueueStatus.cancelled;
+        j.error = '已取消等待';
+      }
+    }
+    for (final q in p.questions) {
+      if (q.status == 'pending') q.status = 'skipped';
+    }
     p.chatHistory.clear();
     p.updatedAt = DateTime.now();
     _changed();
-    toast('已清空对话记录');
+    toast('已清空对话记录（待批阅队列保留）');
   }
 
   Future<void> generateOutline(String projectId) async {
@@ -4281,6 +5195,7 @@ class AppState extends ChangeNotifier {
     required AiTask task,
     required String title,
     String projectId = '',
+    String turnId = '',
     required Future<T> Function(CancelToken cancel) work,
   }) {
     final job = TaskQueueItem(
@@ -4288,6 +5203,7 @@ class AppState extends ChangeNotifier {
       task: task,
       title: title,
       projectId: projectId,
+      turnId: turnId,
     );
     queue.insert(0, job);
     final completer = Completer<T?>();
@@ -4307,6 +5223,14 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       try {
         final value = await work(tk);
+        if (value is TaskSuspended) {
+          job.status = QueueStatus.waitingInput;
+          job.error = value.reason;
+          job.finishedAt = null;
+          notifyListeners();
+          if (!completer.isCompleted) completer.complete(value);
+          return;
+        }
         job.status = QueueStatus.success;
         job.finishedAt = DateTime.now();
         notifyListeners();
@@ -4359,9 +5283,16 @@ class AppState extends ChangeNotifier {
     final token = _tokens[jobId];
     token?.cancel();
     for (final job in queue) {
-      if (job.id == jobId && job.status == QueueStatus.queued) {
+      if (job.id != jobId) continue;
+      if (job.status == QueueStatus.queued) {
         job.status = QueueStatus.cancelled;
         job.error = '已取消';
+        notifyListeners();
+      } else if (job.status == QueueStatus.waitingInput) {
+        // 取消等待：这一轮还没回答的问题标记为跳过，之后仍可重新提交回答继续。
+        _skipQuestionsOfTurn(job.projectId, job.turnId);
+        job.status = QueueStatus.cancelled;
+        job.error = '已取消等待';
         notifyListeners();
       }
     }
@@ -4373,8 +5304,14 @@ class AppState extends ChangeNotifier {
     fn();
   }
 
+  /// 恢复等待回答的挂起任务（提交答案后自动调用）。
+  void resumeTask(String jobId) {
+    retryTask(jobId);
+  }
+
   void clearFinishedTasks() {
-    queue.removeWhere((j) => !j.active);
+    queue.removeWhere(
+        (j) => !j.active && j.status != QueueStatus.waitingInput);
     notifyListeners();
   }
 }

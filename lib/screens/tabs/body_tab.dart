@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/models.dart';
+import '../../services/collab.dart';
 import '../../state/app_state.dart';
 import '../../theme.dart';
 import '../../widgets/common.dart';
@@ -29,6 +30,10 @@ class _BodyTabState extends State<BodyTab> {
   final ScrollController _scroll = ScrollController();
   String? _highlight;
   Timer? _highlightTimer;
+
+  /// 正文选区文字（SelectionArea 回调）与选区重建计数（清空选区用）。
+  String _selText = '';
+  int _selEpoch = 0;
   String _proposalFilter = 'all';
 
   @override
@@ -412,6 +417,16 @@ class _BodyTabState extends State<BodyTab> {
                       const SizedBox(width: 6),
                       _pillBtn(
                         context,
+                        icon: Icons.fact_check_outlined,
+                        label: '批阅',
+                        badge: p.reviews.where((r) => r.pending).isEmpty
+                            ? null
+                            : '${p.reviews.where((r) => r.pending).length}',
+                        onTap: () => showReviewQueueSheet(context, widget.projectId),
+                      ),
+                      const SizedBox(width: 6),
+                      _pillBtn(
+                        context,
                         icon: Icons.widgets_outlined,
                         label: '工具',
                         badge: (pending.length +
@@ -486,7 +501,15 @@ class _BodyTabState extends State<BodyTab> {
                   ),
                 )
               else
-                ListView(
+                SelectionArea(
+                  key: ValueKey('sel_$_selEpoch'),
+                  onSelectionChanged: (content) {
+                    final t = content?.plainText ?? '';
+                    if (t != _selText) setState(() => _selText = t);
+                  },
+                  contextMenuBuilder: (ctx, selState) =>
+                      _selectionMenu(ctx, selState),
+                  child: ListView(
                   controller: _scroll,
                   padding: const EdgeInsets.fromLTRB(12, 4, 34, 26),
                   children: [
@@ -583,6 +606,7 @@ class _BodyTabState extends State<BodyTab> {
                         ),
                       ),
                   ],
+                  ),
                 ),
               Positioned(
                 right: 3,
@@ -590,10 +614,184 @@ class _BodyTabState extends State<BodyTab> {
                 bottom: 8,
                 child: _changeStrip(state, p, blocks),
               ),
+              if (_selText.trim().isNotEmpty && !_multi)
+                Positioned(
+                  left: 8,
+                  right: 36,
+                  bottom: 8,
+                  child: _selectionBar(context, state),
+                ),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  // ------------------------------ 选区浮动条（问 AI / 让 AI 批阅 / 加批注） ------------------------------
+
+  List<Block> _blocksInSelection(Project p) {
+    final blocks = blocksForSelection(p.sortedBlocks(), _selText);
+    if (blocks.isNotEmpty) return blocks;
+    // 选区可能只是零碎片段：退回到当前章节里包含选区片段（或首句）的块。
+    final chapters = p.chapters.toList()
+      ..sort((a, b) => a.order.compareTo(b.order));
+    final cid = _chapterId ?? (chapters.isNotEmpty ? chapters.first.id : '');
+    return blocksForSelection(p.blocksOfChapter(cid), _selText);
+  }
+
+  void _clearSelectionState() {
+    setState(() {
+      _selText = '';
+      _selEpoch++;
+    });
+  }
+
+  Future<void> _askAiFromSelection(BuildContext context, AppState state) async {
+    final p = state.projectById(widget.projectId);
+    if (p == null) return;
+    final sel = _selText.trim();
+    if (sel.isEmpty) return;
+    final ids = _blocksInSelection(p).map((b) => b.id).toList();
+    _clearSelectionState();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => AiStudioScreen(
+        projectId: widget.projectId,
+        initialSelectedBlockIds: ids,
+        initialText: '请帮我看看这段：「${sel.length > 400 ? '${sel.substring(0, 400)}…' : sel}」\n',
+        initialMode: 'suggest',
+        initialScope: ids.isNotEmpty ? 'selected' : 'chapter',
+      ),
+    ));
+  }
+
+  Future<void> _reviewFromSelection(BuildContext context, AppState state) async {
+    final p = state.projectById(widget.projectId);
+    if (p == null) return;
+    final ids = _blocksInSelection(p).map((b) => b.id).toList();
+    _clearSelectionState();
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => AiStudioScreen(
+        projectId: widget.projectId,
+        initialSelectedBlockIds: ids,
+        initialMode: 'review',
+        initialScope: ids.isNotEmpty ? 'selected' : 'chapter',
+        autoReview: true,
+      ),
+    ));
+  }
+
+  Future<void> _annotateFromSelection(
+      BuildContext context, AppState state) async {
+    final p = state.projectById(widget.projectId);
+    if (p == null) return;
+    final sel = _selText.trim();
+    if (sel.isEmpty) return;
+    final blocks = _blocksInSelection(p);
+    final chapters = p.chapters.toList()
+      ..sort((a, b) => a.order.compareTo(b.order));
+    final cid = _chapterId ?? (chapters.isNotEmpty ? chapters.first.id : '');
+    final fallback = p.blocksOfChapter(cid).where((b) => b.text.trim().isNotEmpty);
+    final targetId = blocks.isNotEmpty
+        ? blocks.first.id
+        : (fallback.isNotEmpty ? fallback.first.id : '');
+    if (targetId.isEmpty) {
+      showSnack(context, '正文里还没有可批注的块');
+      return;
+    }
+    _clearSelectionState();
+    await showAddAnnotationDialog(
+      context,
+      widget.projectId,
+      targetId: targetId,
+      quote: sel.length > 300 ? '${sel.substring(0, 300)}…' : sel,
+      targetType: 'block',
+    );
+  }
+
+  /// 选区系统菜单：复制 / 全选 + 问 AI / 让 AI 批阅 / 加批注。
+  Widget _selectionMenu(BuildContext context, SelectableRegionState selState) {
+    final state = context.read<AppState>();
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: selState.contextMenuAnchors,
+      buttonItems: [
+        ...selState.contextMenuButtonItems,
+        ContextMenuButtonItem(
+          label: '问 AI',
+          onPressed: () {
+            FocusManager.instance.primaryFocus?.unfocus();
+            _askAiFromSelection(context, state);
+          },
+        ),
+        ContextMenuButtonItem(
+          label: '让 AI 批阅',
+          onPressed: () {
+            FocusManager.instance.primaryFocus?.unfocus();
+            _reviewFromSelection(context, state);
+          },
+        ),
+        ContextMenuButtonItem(
+          label: '加批注',
+          onPressed: () {
+            FocusManager.instance.primaryFocus?.unfocus();
+            _annotateFromSelection(context, state);
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _selAction(BuildContext context, IconData icon, String label,
+      VoidCallback onTap) {
+    return TextButton.icon(
+      onPressed: onTap,
+      icon: Icon(icon, size: 14),
+      label: Text(label, style: const TextStyle(fontSize: 11.5)),
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, 30),
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        foregroundColor: Colors.white,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+  }
+
+  /// 选区浮动条：问 AI / 让 AI 批阅 / 加批注 / 关闭。
+  Widget _selectionBar(BuildContext context, AppState state) {
+    final pal = context.pal;
+    final len = _selText.trim().length;
+    return Material(
+      elevation: 6,
+      color: pal.ink,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 2, 2, 2),
+        child: Wrap(
+          spacing: 0,
+          runSpacing: 0,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('已选 $len 字',
+                style: TextStyle(
+                    fontSize: 11, color: pal.onInk.withValues(alpha: .78))),
+            const SizedBox(width: 2),
+            _selAction(context, Icons.chat_bubble_outline_rounded, '问 AI',
+                () => _askAiFromSelection(context, state)),
+            _selAction(context, Icons.fact_check_outlined, '让 AI 批阅',
+                () => _reviewFromSelection(context, state)),
+            _selAction(context, Icons.edit_note_rounded, '加批注',
+                () => _annotateFromSelection(context, state)),
+            IconButton(
+              tooltip: '取消选区',
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              color: pal.onInk,
+              onPressed: _clearSelectionState,
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -815,6 +1013,7 @@ class _BodyTabState extends State<BodyTab> {
         .toList();
     if (props.any((x) => x.kind == ProposalKind.deleteBlock)) return pal.bad;
     if (props.isNotEmpty) return pal.accent;
+    if (p.reviews.any((r) => r.blockId == b.id && r.pending)) return pal.warn;
     if (anns.isNotEmpty) return pal.warn;
     if (b.isLocked) return pal.ink.withValues(alpha: .55);
     return pal.line;
@@ -830,6 +1029,9 @@ class _BodyTabState extends State<BodyTab> {
             x.targetBlockId == b.id && x.status == ProposalStatus.pending)
         .toList();
     final cites = p.citations.where((c) => c.blockId == b.id).toList();
+    final blockReviews = p.reviews
+        .where((r) => r.blockId == b.id && r.pending)
+        .toList();
     final key = _keys.putIfAbsent(b.id, () => GlobalKey());
     final selected = _selected.contains(b.id);
     final highlight = _highlight == b.id;
@@ -914,6 +1116,19 @@ class _BodyTabState extends State<BodyTab> {
                     ),
                   ),
                 const Spacer(),
+                if (blockReviews.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 3),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => showReviewQueueSheet(context,
+                          widget.projectId,
+                          blockId: b.id),
+                      child: Pill('批阅 ${blockReviews.length}',
+                          color: reviewColor(pal, blockReviews.first.type),
+                          icon: Icons.fact_check_outlined),
+                    ),
+                  ),
                 if (openAnns > 0)
                   Padding(
                     padding: const EdgeInsets.only(right: 3),
@@ -1088,6 +1303,67 @@ class _BodyTabState extends State<BodyTab> {
                         : textWidget(),
               ),
             ),
+            if (blockReviews.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 5, 6, 0),
+                child: Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    for (final r in blockReviews.take(2))
+                      InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => showReviewQueueSheet(context,
+                            widget.projectId,
+                            blockId: b.id),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: reviewColor(pal, r.type)
+                                .withValues(alpha: .10),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                                color: reviewColor(pal, r.type)
+                                    .withValues(alpha: .35)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.fact_check_outlined,
+                                  size: 12, color: reviewColor(pal, r.type)),
+                              const SizedBox(width: 3),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 210),
+                                child: Text(
+                                  '${r.typeLabel}：${r.issue.length > 18 ? '${r.issue.substring(0, 18)}…' : r.issue}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: reviewColor(pal, r.type)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (blockReviews.length > 2)
+                      InkWell(
+                        onTap: () => showReviewQueueSheet(context,
+                            widget.projectId,
+                            blockId: b.id),
+                        child: Text('还有 ${blockReviews.length - 2} 条批阅 →',
+                            style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: pal.accentDeep)),
+                      ),
+                  ],
+                ),
+              ),
             if (cites.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),

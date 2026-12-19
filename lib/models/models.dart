@@ -1468,6 +1468,259 @@ class ChecklistItem {
       };
 }
 
+
+// ---------------------------------------------------------------------------
+// 文档操作台：模式 / 工具调用 / 问题卡 / 批阅请求
+// ---------------------------------------------------------------------------
+
+/// 对话模式：聊天只聊不改；建议只在必要时提提案；编辑按指令改当前范围；批阅主动找问题。
+enum ChatMode { chat, suggest, edit, review }
+
+ChatMode chatModeParse(String s) {
+  for (final m in ChatMode.values) {
+    if (m.name == s) return m;
+  }
+  return ChatMode.edit;
+}
+
+extension ChatModeX on ChatMode {
+  String get label => switch (this) {
+        ChatMode.chat => '聊天',
+        ChatMode.suggest => '建议',
+        ChatMode.edit => '编辑',
+        ChatMode.review => '批阅',
+      };
+  String get hint => switch (this) {
+        ChatMode.chat => '只聊写法，绝不修改正文',
+        ChatMode.suggest => 'AI 先给意见，只在确实需要时对相关块生成提案',
+        ChatMode.edit => 'AI 按你的话修改当前范围，生成提案等你接受',
+        ChatMode.review => 'AI 主动批阅，问题进入待批阅队列',
+      };
+}
+
+/// 主动程度：安静只应答；正常明显问题才主动；积极常提建议进队列。
+enum Proactivity { quiet, normal, active }
+
+Proactivity proactivityParse(String s) {
+  for (final v in Proactivity.values) {
+    if (v.name == s) return v;
+  }
+  return Proactivity.normal;
+}
+
+extension ProactivityX on Proactivity {
+  String get label => switch (this) {
+        Proactivity.quiet => '安静',
+        Proactivity.normal => '正常',
+        Proactivity.active => '积极',
+      };
+  String get hint => switch (this) {
+        Proactivity.quiet => '只回答你问的，不主动提问也不主动批阅',
+        Proactivity.normal => '只在发现明显问题（错别字、待核实引用）时主动提批阅',
+        Proactivity.active => '经常主动找问题、问问题，结果都放进待处理队列，不打断你',
+      };
+}
+
+String msgStatusLabel(String s) => switch (s) {
+      'sending' => '发送中',
+      'streaming' => '生成中',
+      'cancelled' => '已取消',
+      'error' => '失败',
+      _ => '完成',
+    };
+
+String questionKindLabel(String k) => switch (k) {
+      'single' => '单选',
+      'multi' => '多选',
+      'fill' => '填空',
+      'confirm' => '确认',
+      'material' => '素材选择',
+      _ => '问题',
+    };
+
+String reviewTypeLabel(String t) => switch (t) {
+      'typo' => '错别字',
+      'logic' => '逻辑',
+      'citation' => '引用',
+      'tone' => '口吻',
+      _ => '其他',
+    };
+
+String reviewStatusLabel(String s) => switch (s) {
+      'accepted' => '已接受',
+      'rejected' => '已拒绝',
+      _ => '待批阅',
+    };
+
+/// 一次工具调用的可见记录（只用于展示，不写进 AI 人格提示词）。
+class ToolCall {
+  String id;
+  String name;
+  String status; // running | success | failed | skipped
+  String summary;
+  String detail;
+  String error;
+
+  ToolCall({
+    required this.id,
+    required this.name,
+    this.status = 'running',
+    this.summary = '',
+    this.detail = '',
+    this.error = '',
+  });
+
+  factory ToolCall.fromJson(Map<String, dynamic> j) => ToolCall(
+        id: jStr(j['id']),
+        name: jStr(j['name']),
+        status: jStr(j['status'], 'success'),
+        summary: jStr(j['summary']),
+        detail: jStr(j['detail']),
+        error: jStr(j['error']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'status': status,
+        'summary': summary,
+        'detail': detail,
+        'error': error,
+      };
+
+  ToolCall copy() => ToolCall.fromJson(toJson());
+}
+
+/// AI 抛给用户的问题卡（单选 / 多选 / 填空 / 确认 / 素材选择）。
+class AiQuestion {
+  String id;
+  String turnId; // 所属用户消息 id（提交答案后据此恢复挂起任务）
+  String messageId; // 提出问题的 AI 消息 id
+  String prompt;
+  String kind;
+  List<String> options;
+  bool allowCustom;
+  List<String> answer;
+  String status; // pending | answered | skipped
+  DateTime createdAt;
+
+  AiQuestion({
+    required this.id,
+    required this.turnId,
+    this.messageId = '',
+    required this.prompt,
+    this.kind = 'single',
+    List<String>? options,
+    this.allowCustom = false,
+    List<String>? answer,
+    this.status = 'pending',
+    DateTime? createdAt,
+  })  : options = options ?? [],
+        answer = answer ?? [],
+        createdAt = createdAt ?? DateTime.now();
+
+  factory AiQuestion.fromJson(Map<String, dynamic> j) => AiQuestion(
+        id: jStr(j['id']),
+        turnId: jStr(j['turnId']),
+        messageId: jStr(j['messageId']),
+        prompt: jStr(j['prompt']),
+        kind: jStr(j['kind'], 'single'),
+        options: jStrs(j['options']),
+        allowCustom: jBool(j['allowCustom']),
+        answer: jStrs(j['answer']),
+        status: jStr(j['status'], 'pending'),
+        createdAt: jDate(j['createdAt']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'turnId': turnId,
+        'messageId': messageId,
+        'prompt': prompt,
+        'kind': kind,
+        'options': options,
+        'allowCustom': allowCustom,
+        'answer': answer,
+        'status': status,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  String get answerText => answer.where((e) => e.trim().isNotEmpty).join('；');
+}
+
+/// 批阅请求卡（错别字 / 逻辑 / 引用 / 口吻 / 其他），未处理时留在待批阅队列。
+class ReviewRequest {
+  String id;
+  String blockId;
+  String type; // typo | logic | citation | tone | other
+  String issue;
+  String quote; // 要替换的原文片段（可用时）
+  String replacement; // 替换为（可空：仅标记已处理）
+  int start; // -1 表示无精确位置
+  int end;
+  String reason;
+  String citationId;
+  String status; // pending | accepted | rejected
+  String source; // local | ai
+  String turnId;
+  DateTime createdAt;
+
+  ReviewRequest({
+    required this.id,
+    this.blockId = '',
+    this.type = 'other',
+    required this.issue,
+    this.quote = '',
+    this.replacement = '',
+    this.start = -1,
+    this.end = -1,
+    this.reason = '',
+    this.citationId = '',
+    this.status = 'pending',
+    this.source = 'local',
+    this.turnId = '',
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  factory ReviewRequest.fromJson(Map<String, dynamic> j) => ReviewRequest(
+        id: jStr(j['id']),
+        blockId: jStr(j['blockId']),
+        type: jStr(j['type'], 'other'),
+        issue: jStr(j['issue']),
+        quote: jStr(j['quote']),
+        replacement: jStr(j['replacement']),
+        start: jInt(j['start'], -1),
+        end: jInt(j['end'], -1),
+        reason: jStr(j['reason']),
+        citationId: jStr(j['citationId']),
+        status: jStr(j['status'], 'pending'),
+        source: jStr(j['source'], 'local'),
+        turnId: jStr(j['turnId']),
+        createdAt: jDate(j['createdAt']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'blockId': blockId,
+        'type': type,
+        'issue': issue,
+        'quote': quote,
+        'replacement': replacement,
+        'start': start,
+        'end': end,
+        'reason': reason,
+        'citationId': citationId,
+        'status': status,
+        'source': source,
+        'turnId': turnId,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  String get typeLabel => reviewTypeLabel(type);
+  String get statusLabel => reviewStatusLabel(status);
+  bool get pending => status == 'pending';
+}
+
 /// AI 对话消息（按项目保存，可随时继续聊）。
 class ChatMessage {
   String id;
@@ -1491,6 +1744,39 @@ class ChatMessage {
   /// 该消息是否在深度思考模式下产生。
   bool deepThink;
 
+  /// 文档操作台：模式（chat | suggest | edit | review）。
+  String mode;
+
+  /// 消息状态：sending | streaming | done | cancelled | error。
+  String status;
+  String error;
+
+  /// AI 回复 / 补充回答所属的用户消息 id（一次「回合」）。
+  String replyTo;
+
+  /// 发送时的上下文范围：current | selected | chapter | full。
+  String scope;
+  String chapterId;
+  String focusBlockId;
+
+  /// 发送这条消息时的文档快照 id（可回滚到那一刻的文档）。
+  String snapshotId;
+
+  /// 回答补充 / 修改重提时跳过提问规划，直接继续。
+  bool skipPlan;
+
+  /// 这条消息提到 / 关联的块（对话与文档双向绑定用）。
+  List<String> refBlockIds;
+
+  /// 本轮生成的修订提案 id。
+  List<String> proposalIds;
+
+  /// 本轮抛出的问题 id。
+  List<String> questionIds;
+
+  /// 本轮的工具调用记录（只展示，不进人格）。
+  List<ToolCall> tools;
+
   ChatMessage({
     required this.id,
     this.role = 'user',
@@ -1502,8 +1788,25 @@ class ChatMessage {
     this.costUsd = 0,
     List<String>? selectedBlockIds,
     this.deepThink = false,
+    this.mode = 'edit',
+    this.status = 'done',
+    this.error = '',
+    this.replyTo = '',
+    this.scope = '',
+    this.chapterId = '',
+    this.focusBlockId = '',
+    this.snapshotId = '',
+    this.skipPlan = false,
+    List<String>? refBlockIds,
+    List<String>? proposalIds,
+    List<String>? questionIds,
+    List<ToolCall>? tools,
   })  : createdAt = createdAt ?? DateTime.now(),
-        selectedBlockIds = selectedBlockIds ?? [];
+        selectedBlockIds = selectedBlockIds ?? [],
+        refBlockIds = refBlockIds ?? [],
+        proposalIds = proposalIds ?? [],
+        questionIds = questionIds ?? [],
+        tools = tools ?? [];
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
         id: jStr(j['id']),
@@ -1516,6 +1819,19 @@ class ChatMessage {
         costUsd: jDouble(j['costUsd']),
         selectedBlockIds: jStrs(j['selectedBlockIds']),
         deepThink: jBool(j['deepThink']),
+        mode: jStr(j['mode'], 'edit'),
+        status: jStr(j['status'], 'done'),
+        error: jStr(j['error']),
+        replyTo: jStr(j['replyTo']),
+        scope: jStr(j['scope']),
+        chapterId: jStr(j['chapterId']),
+        focusBlockId: jStr(j['focusBlockId']),
+        snapshotId: jStr(j['snapshotId']),
+        skipPlan: jBool(j['skipPlan']),
+        refBlockIds: jStrs(j['refBlockIds']),
+        proposalIds: jStrs(j['proposalIds']),
+        questionIds: jStrs(j['questionIds']),
+        tools: jList(j['tools']).map(ToolCall.fromJson).toList(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -1529,6 +1845,19 @@ class ChatMessage {
         'costUsd': costUsd,
         'selectedBlockIds': selectedBlockIds,
         'deepThink': deepThink,
+        'mode': mode,
+        'status': status,
+        'error': error,
+        'replyTo': replyTo,
+        'scope': scope,
+        'chapterId': chapterId,
+        'focusBlockId': focusBlockId,
+        'snapshotId': snapshotId,
+        'skipPlan': skipPlan,
+        'refBlockIds': refBlockIds,
+        'proposalIds': proposalIds,
+        'questionIds': questionIds,
+        'tools': tools.map((e) => e.toJson()).toList(),
       };
 }
 
@@ -1887,6 +2216,9 @@ class AppSettings {
   /// 是否已把旧任务的「流式输出」默认值迁移为开启（v1.2）。
   bool streamingMigrated;
 
+  /// AI 主动程度：quiet | normal | active（默认 normal）。
+  String proactivity;
+
   AppSettings({
     this.themeMode = 'system',
     this.fontScale = 1.0,
@@ -1898,6 +2230,7 @@ class AppSettings {
     this.keyboardShortcuts = true,
     this.paletteId = 'ink',
     this.streamingMigrated = false,
+    this.proactivity = 'normal',
   });
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
@@ -1911,6 +2244,7 @@ class AppSettings {
         keyboardShortcuts: jBool(j['keyboardShortcuts'], true),
         paletteId: jStr(j['paletteId'], 'ink'),
         streamingMigrated: jBool(j['streamingMigrated']),
+        proactivity: jStr(j['proactivity'], 'normal'),
       );
 
   Map<String, dynamic> toJson() => {
@@ -1924,6 +2258,7 @@ class AppSettings {
         'keyboardShortcuts': keyboardShortcuts,
         'paletteId': paletteId,
         'streamingMigrated': streamingMigrated,
+        'proactivity': proactivity,
       };
 
   AppSettings copy() => AppSettings.fromJson(toJson());
@@ -1962,6 +2297,11 @@ class Project {
   String radarComment;
   List<ReaderFeedback> readerFeedback;
   List<ChatMessage> chatHistory;
+  List<AiQuestion> questions;
+  List<ReviewRequest> reviews;
+
+  /// 对话模式（chat | suggest | edit | review），默认编辑。
+  String chatMode;
 
   /// AI 对话 / AI 优化的模型覆盖（'' = 按任务路由自动选）与深度思考开关。
   String chatModelKey;
@@ -2004,6 +2344,9 @@ class Project {
     this.radarComment = '',
     List<ReaderFeedback>? readerFeedback,
     List<ChatMessage>? chatHistory,
+    List<AiQuestion>? questions,
+    List<ReviewRequest>? reviews,
+    this.chatMode = 'edit',
     this.chatModelKey = '',
     this.chatDeepThink = false,
     List<String>? selectedSkillIds,
@@ -2036,6 +2379,8 @@ class Project {
         radar = radar ?? <String, double>{},
         readerFeedback = readerFeedback ?? [],
         chatHistory = chatHistory ?? [],
+        questions = questions ?? [],
+        reviews = reviews ?? [],
         selectedSkillIds = selectedSkillIds ?? [],
         skillParams = skillParams ?? SkillParams(),
         contextScope = contextScope ?? ContextScope(),
@@ -2074,6 +2419,9 @@ class Project {
             jList(j['readerFeedback']).map(ReaderFeedback.fromJson).toList(),
         chatHistory:
             jList(j['chatHistory']).map(ChatMessage.fromJson).toList(),
+        questions: jList(j['questions']).map(AiQuestion.fromJson).toList(),
+        reviews: jList(j['reviews']).map(ReviewRequest.fromJson).toList(),
+        chatMode: jStr(j['chatMode'], 'edit'),
         chatModelKey: jStr(j['chatModelKey']),
         chatDeepThink: jBool(j['chatDeepThink']),
         selectedSkillIds: jStrs(j['selectedSkillIds']),
@@ -2115,6 +2463,9 @@ class Project {
         'radarComment': radarComment,
         'readerFeedback': readerFeedback.map((e) => e.toJson()).toList(),
         'chatHistory': chatHistory.map((e) => e.toJson()).toList(),
+        'questions': questions.map((e) => e.toJson()).toList(),
+        'reviews': reviews.map((e) => e.toJson()).toList(),
+        'chatMode': chatMode,
         'chatModelKey': chatModelKey,
         'chatDeepThink': chatDeepThink,
         'selectedSkillIds': selectedSkillIds,

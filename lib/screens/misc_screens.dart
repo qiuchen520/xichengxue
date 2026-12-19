@@ -1164,6 +1164,31 @@ class SettingsScreen extends StatelessWidget {
                     state.updateSettings(ns);
                   },
                 ),
+                const SizedBox(height: 6),
+                Text('AI 主动程度',
+                    style: TextStyle(fontSize: 12.5, color: pal.text)),
+                const SizedBox(height: 5),
+                SegmentedButton<Proactivity>(
+                  segments: const [
+                    ButtonSegment(value: Proactivity.quiet, label: Text('安静')),
+                    ButtonSegment(value: Proactivity.normal, label: Text('正常')),
+                    ButtonSegment(value: Proactivity.active, label: Text('积极')),
+                  ],
+                  selected: {proactivityParse(s.proactivity)},
+                  onSelectionChanged: (v) =>
+                      state.setProactivity(v.first),
+                  style: ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    textStyle:
+                        WidgetStateProperty.all(const TextStyle(fontSize: 12)),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${proactivityParse(s.proactivity).hint}。在「AI 文档操作台」顶部也能随时切换。',
+                  style: TextStyle(
+                      fontSize: 11.5, color: pal.muted, height: 1.45),
+                ),
               ],
             ),
           ),

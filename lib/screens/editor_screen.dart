@@ -329,6 +329,7 @@ class _TaskBar extends StatelessWidget {
     final jobs = state.queue
         .where((j) =>
             j.active ||
+            j.waiting ||
             j.status == QueueStatus.failed ||
             j.status == QueueStatus.cancelled)
         .take(3)
@@ -355,37 +356,66 @@ class _TaskBar extends StatelessWidget {
                         ? CircularProgressIndicator(
                             strokeWidth: 2, color: pal.accent)
                         : Icon(
-                            job.status == QueueStatus.failed
-                                ? Icons.error_outline_rounded
-                                : job.status == QueueStatus.cancelled
-                                    ? Icons.block_rounded
-                                    : Icons.schedule_rounded,
+                            job.waiting
+                                ? Icons.help_outline_rounded
+                                : (job.status == QueueStatus.failed
+                                    ? Icons.error_outline_rounded
+                                    : (job.status == QueueStatus.cancelled
+                                        ? Icons.block_rounded
+                                        : Icons.schedule_rounded)),
                             size: 14,
-                            color: job.status == QueueStatus.failed
-                                ? pal.bad
-                                : pal.muted,
+                            color: job.waiting
+                                ? pal.accentDeep
+                                : (job.status == QueueStatus.failed
+                                    ? pal.bad
+                                    : pal.muted),
                           ),
                   ),
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(
-                      job.status == QueueStatus.failed
-                          ? '${job.title} · 失败：${job.error}'
-                          : job.status == QueueStatus.cancelled
-                              ? '${job.title} · 已取消'
-                              : '${job.title} · ${job.status.label}',
+                      job.waiting
+                          ? '${job.title} · 等待回答${job.error.isEmpty ? '' : '（${job.error}）'}'
+                          : job.status == QueueStatus.failed
+                              ? '${job.title} · 失败：${job.error}'
+                              : job.status == QueueStatus.cancelled
+                                  ? '${job.title} · 已取消${job.error.isNotEmpty && job.error != '已取消' ? '（${job.error}）' : ''}'
+                                  : '${job.title} · ${job.status.label}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11.5,
                         color: job.status == QueueStatus.failed
                             ? pal.bad
-                            : pal.text,
+                            : (job.waiting ? pal.accentDeep : pal.text),
                         height: 1.35,
                       ),
                     ),
                   ),
-                  if (job.active)
+                  if (job.waiting && job.projectId.isNotEmpty) ...[
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) =>
+                              AiStudioScreen(projectId: job.projectId),
+                        ),
+                      ),
+                      child: const Text('去回答', style: TextStyle(fontSize: 12)),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 28),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => state.cancelTask(job.id),
+                      child: Text('取消等待',
+                          style: TextStyle(fontSize: 12, color: pal.muted)),
+                    ),
+                  ] else if (job.active)
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       tooltip: '取消',
@@ -393,7 +423,7 @@ class _TaskBar extends StatelessWidget {
                           size: 18, color: pal.muted),
                       onPressed: () => state.cancelTask(job.id),
                     ),
-                  if (!job.active)
+                  if (!job.active && !job.waiting)
                     TextButton(
                       style: TextButton.styleFrom(
                         minimumSize: const Size(0, 28),

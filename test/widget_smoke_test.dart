@@ -84,15 +84,33 @@ void main() {
     expect(find.text('审题'), findsWidgets);
     expect(find.text('写作要求'), findsWidgets);
 
-    // 打开 AI 优化工作台（宽屏：左侧作文勾选 + 右侧 AI 对话）
+    // 打开 AI 文档操作台（宽屏：左侧作文 + 右侧对话操作台）
     await tester.tap(find.byTooltip('AI 优化'));
     await tester.pumpAndSettle();
-    expect(find.text('AI 优化'), findsWidgets);
+    expect(find.text('AI 文档操作台'), findsOneWidget);
     expect(find.text('作文'), findsOneWidget);
     expect(find.text('深度思考'), findsOneWidget);
     expect(find.text('自动选模型'), findsOneWidget);
-    expect(find.textContaining('勾选块 0'), findsWidgets);
-    expect(find.textContaining('边勾选、边聊、边让它改'), findsOneWidget);
+    expect(find.textContaining('已勾选 0 /'), findsWidgets);
+    expect(find.textContaining('边看文档、边聊、边让它改'), findsOneWidget);
+    // 四种模式 + 上下文范围 + 筛选都在顶部
+    expect(find.text('聊天'), findsWidgets);
+    expect(find.text('建议'), findsWidgets);
+    expect(find.text('编辑'), findsWidgets);
+    expect(find.text('批阅'), findsWidgets);
+    expect(find.textContaining('AI 正在看：'), findsWidgets);
+    expect(find.text('只看提案'), findsOneWidget);
+    expect(find.text('只看批阅'), findsOneWidget);
+    expect(find.text('只看问题'), findsOneWidget);
+    expect(find.text('只看消息'), findsOneWidget);
+    // 切到聊天模式：写入项目设置
+    await tester.tap(find.text('聊天').first);
+    await tester.pumpAndSettle();
+    expect(state.projectById(state.data.projects.first.id)!.chatMode, 'chat');
+    // 切回编辑模式（默认）
+    await tester.tap(find.text('编辑').first);
+    await tester.pumpAndSettle();
+    expect(state.projectById(state.data.projects.first.id)!.chatMode, 'edit');
 
     // 返回编辑器 → 正文页签：新工具条（无底部一排按钮）
     await tester.pageBack();

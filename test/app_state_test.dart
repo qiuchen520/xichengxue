@@ -265,7 +265,23 @@ void main() {
     s.updateSettings(s.data.settings.copy()
       ..fontScale = 1.2
       ..themeMode = 'dark'
-      ..paletteId = 'violet');
+      ..paletteId = 'violet'
+      ..proactivity = 'active');
+    p.chatMode = 'review';
+    p.reviews.add(ReviewRequest(
+      id: 'rev-1',
+      blockId: p.blocks.first.id,
+      type: 'typo',
+      issue: '测试批阅',
+    ));
+    p.questions.add(AiQuestion(
+      id: 'q-1',
+      turnId: 'msg-1',
+      prompt: '测试问题',
+      kind: 'fill',
+      answer: ['测试回答'],
+      status: 'answered',
+    ));
     s.data.usage.add(UsageRecord(
       id: 'u-1',
       task: AiTask.chat,
@@ -296,6 +312,10 @@ void main() {
     expect(s.data.settings.fontScale, 1.2);
     expect(s.data.settings.themeMode, 'dark');
     expect(s.data.settings.paletteId, 'violet');
+    expect(s.data.settings.proactivity, 'active');
+    expect(s.data.projects.first.chatMode, 'review');
+    expect(s.data.projects.first.reviews.single.issue, '测试批阅');
+    expect(s.data.projects.first.questions.single.answer, ['测试回答']);
     expect(s.data.projects.first.chatModelKey, '${cfg.id}::deepseek-chat');
     expect(s.data.projects.first.chatDeepThink, isTrue);
     expect(s.data.models.any((m) => m.id == 'my-model'), isTrue);
@@ -345,5 +365,208 @@ void main() {
     expect(copy.chatHistory.last.tokens, 12);
     expect(copy.chatHistory.last.selectedBlockIds, [b1.id]);
     expect(copy.chatHistory.last.deepThink, isTrue);
+  });
+
+  test('文档操作台：默认编辑模式，模式 / 主动程度持久化', () async {
+    final s = await _state();
+    final p = s.createProject(title: '操作台');
+    expect(p.chatMode, 'edit');
+    s.setChatMode(p.id, ChatMode.chat);
+    expect(p.chatMode, 'chat');
+    expect(Project.fromJson(p.toJson()).chatMode, 'chat');
+    expect(chatModeParse('review'), ChatMode.review);
+    s.setProactivity(Proactivity.active);
+    expect(s.data.settings.proactivity, 'active');
+    expect(s.data.settings.copy().proactivity, 'active');
+    expect(proactivityParse(s.data.settings.proactivity), Proactivity.active);
+  });
+
+  test('批阅请求：接受自动替换并快照、引用标记已核实、过期自动拒绝', () async {
+    final s = await _state();
+    final p = s.createProject(title: '批阅测试');
+    final ch = p.chapters.first;
+    final b = s.addBlock(p.id, ch.id, text: '他迫不急待地跑过去。');
+    p.citations.add(Citation(id: 'cit1', blockId: b.id, title: '静夜思', source: ''));
+    p.reviews.add(ReviewRequest(
+        id: 'r1',
+        blockId: b.id,
+        type: 'typo',
+        issue: '错别字',
+        quote: '迫不急待',
+        replacement: '迫不及待'));
+    p.reviews.add(ReviewRequest(
+        id: 'r2', blockId: b.id, type: 'citation', issue: '引用待核实', citationId: 'cit1'));
+    p.reviews.add(ReviewRequest(
+        id: 'r3',
+        blockId: b.id,
+        type: 'logic',
+        issue: '逻辑跳',
+        quote: '不存在的片段',
+        replacement: 'x'));
+    p.reviews.add(ReviewRequest(
+        id: 'r4', blockId: b.id, type: 'tone', issue: '口吻太成人'));
+    expect(p.reviews.where((r) => r.pending).length, 4);
+
+    expect(s.acceptReview(p.id, 'r1'), isNull);
+    expect(b.text, '他迫不及待地跑过去。');
+    expect(p.reviews.firstWhere((r) => r.id == 'r1').status, 'accepted');
+    expect(p.snapshots, isNotEmpty);
+
+    expect(s.acceptReview(p.id, 'r2'), isNull);
+    expect(p.citations.single.status, 'verified');
+
+    // 原文对不上：不替换，自动拒绝并说明原因
+    expect(s.acceptReview(p.id, 'r3'), isNotNull);
+    expect(p.reviews.firstWhere((r) => r.id == 'r3').status, 'rejected');
+
+    // 只有提示没有改法：仅标记已处理，不改正文
+    expect(s.acceptReview(p.id, 'r4'), isNull);
+    expect(p.reviews.firstWhere((r) => r.id == 'r4').status, 'accepted');
+    expect(b.text, '他迫不及待地跑过去。');
+    expect(p.reviews.where((r) => r.pending), isEmpty);
+    expect(s.acceptReview(p.id, 'r1'), isNotNull); // 已处理过
+  });
+
+  test('批阅请求：批量接受 / 拒绝，只处理待批阅', () async {
+    final s = await _state();
+    final p = s.createProject(title: '批量批阅');
+    final ch = p.chapters.first;
+    final b1 = s.addBlock(p.id, ch.id, text: '他迫不急待地跑过去。');
+    final b2 = s.addBlock(p.id, ch.id, text: '她再接再励地读书。');
+    p.reviews.add(ReviewRequest(
+        id: 'r1',
+        blockId: b1.id,
+        type: 'typo',
+        issue: '错别字1',
+        quote: '迫不急待',
+        replacement: '迫不及待'));
+    p.reviews.add(ReviewRequest(
+        id: 'r2',
+        blockId: b2.id,
+        type: 'typo',
+        issue: '错别字2',
+        quote: '再接再励',
+        replacement: '再接再厉'));
+    p.reviews.add(ReviewRequest(
+        id: 'r3', blockId: b2.id, type: 'tone', issue: '口吻'));
+    expect(s.acceptReviews(p.id, ['r1', 'r2', 'r3', 'nope']), 3);
+    expect(p.blockById(b1.id)!.text, '他迫不及待地跑过去。');
+    expect(p.blockById(b2.id)!.text, '她再接再厉地读书。');
+    expect(p.reviews.where((r) => r.pending), isEmpty);
+
+    s.reviews.add(ReviewRequest(id: 'r4', blockId: b1.id, type: 'logic', issue: '逻辑'));
+    s.reviews.add(ReviewRequest(id: 'r5', blockId: b2.id, type: 'tone', issue: '口吻'));
+    expect(s.rejectReviews(p.id, ['r4', 'r5', 'missing']), 2);
+    expect(p.reviews.where((r) => r.id == 'r4').single.status, 'rejected');
+    expect(s.rejectReviews(p.id, ['r4']), 0);
+  });
+
+  test('问题卡：回答 / 跳过 / 重答 / 持久化；提交后生成补充回答并恢复挂起任务', () async {
+    final s = await _state();
+    final p = s.createProject(title: '问题卡');
+    final ch = p.chapters.first;
+    s.addBlock(p.id, ch.id, text: '他迫不急待地跑过去。');
+    p.questions.add(AiQuestion(
+        id: 'q1', turnId: 'u1', prompt: '往哪个方向改？', kind: 'single', options: ['更具体', '更简洁']));
+    p.questions.add(AiQuestion(
+        id: 'q2', turnId: 'u1', prompt: '想保留哪句？', kind: 'multi', options: ['开头', '结尾']));
+    p.questions.add(AiQuestion(id: 'q3', turnId: 'u1', prompt: '字数？', kind: 'fill'));
+    p.questions.add(AiQuestion(
+        id: 'q4', turnId: 'u1', prompt: '确认？', kind: 'confirm', options: ['是', '否']));
+    p.questions.add(AiQuestion(id: 'q5', turnId: 'u1', prompt: '选素材', kind: 'material'));
+    expect(p.questions.where((q) => q.status == 'pending').length, 5);
+
+    s.setQuestionAnswer(p.id, 'q1', ['更具体']);
+    s.setQuestionAnswer(p.id, 'q2', ['开头', '结尾']);
+    s.setQuestionAnswer(p.id, 'q3', ['200 字左右']);
+    s.setQuestionAnswer(p.id, 'q4', ['是']);
+    expect(p.questions.first.status, 'answered');
+    final copy = Project.fromJson(p.toJson());
+    expect(copy.questions.length, 5);
+    expect(copy.questions[1].answer, ['开头', '结尾']);
+    expect(copy.questions[2].answer, ['200 字左右']);
+
+    // 跳过 → 重新回答
+    s.skipQuestion(p.id, 'q5');
+    expect(p.questions.last.status, 'skipped');
+    s.setQuestionAnswer(p.id, 'q5', ['素材一']);
+    expect(p.questions.last.status, 'answered');
+    // 修改答案
+    s.setQuestionAnswer(p.id, 'q1', ['更简洁']);
+    expect(p.questions.first.answer, ['更简洁']);
+    expect(s.answersTextForTurn(p.id, 'u1'), contains('问：往哪个方向改？'));
+    expect(s.answersTextForTurn(p.id, 'u1'), contains('答：更简洁'));
+    expect(s.questionsForTurn(p.id, 'u1').length, 5);
+
+    // 模拟挂起任务 + 原始用户消息：提交后未答的问题按跳过处理，任务自动恢复
+    p.chatHistory.add(ChatMessage(
+        id: 'u1', role: 'user', content: '帮我改这段', mode: 'edit', scope: 'chapter'));
+    p.questions.add(AiQuestion(id: 'q6', turnId: 'u1', prompt: '没答的问题', kind: 'fill'));
+    s.queue.insert(
+        0,
+        TaskQueueItem(
+            id: 'job-wait',
+            task: AiTask.chat,
+            title: 'AI 对话 · 编辑',
+            projectId: p.id,
+            status: QueueStatus.waitingInput,
+            turnId: 'u1'));
+    await s.submitAnswers(p.id, 'u1');
+    expect(p.questions.firstWhere((q) => q.id == 'q6').status, 'skipped');
+    expect(
+        p.chatHistory.any((m) =>
+            m.role == 'user' &&
+            m.content.contains('（回答 AI 的问题）') &&
+            m.replyTo == 'u1'),
+        isTrue);
+    expect(s.queue.first.status, QueueStatus.waitingInput); // 测试里手动插入的任务没有重试函数，保持原状
+  });
+
+  test('取消等待：把该轮未回答的问题标记为跳过', () async {
+    final s = await _state();
+    final p = s.createProject(title: '取消等待');
+    p.questions.add(AiQuestion(id: 'q1', turnId: 'u1', prompt: '问题', kind: 'fill'));
+    s.queue.insert(
+        0,
+        TaskQueueItem(
+            id: 'job-wait',
+            task: AiTask.chat,
+            title: 'AI 对话',
+            projectId: p.id,
+            status: QueueStatus.waitingInput,
+            error: '等待你回答 1 个问题',
+            turnId: 'u1'));
+    s.cancelTask('job-wait');
+    expect(s.queue.first.status, QueueStatus.cancelled);
+    expect(s.queue.first.error, '已取消等待');
+    expect(p.questions.first.status, 'skipped');
+  });
+
+  test('消息关联快照：可回滚到某条消息发送时的文档（AI 回复按所属回合回滚）', () async {
+    final s = await _state();
+    final p = s.createProject(title: '回滚测试');
+    final ch = p.chapters.first;
+    final b = s.addBlock(p.id, ch.id, text: '原始第一句。');
+    final blockId = b.id;
+    s.createSnapshot(p.id, title: '旧版本');
+    final snapId = p.snapshots.first.id;
+    p.chatHistory.add(ChatMessage(
+        id: 'u1', role: 'user', content: '改一下', snapshotId: snapId));
+    // 后续正文被改
+    p.blockById(blockId)!.text = '后来改过的句子。';
+    s.rollbackToMessage(p.id, 'u1');
+    expect(p.blockById(blockId)!.text, '原始第一句。');
+
+    // AI 回复没有自己的快照：通过 replyTo 找到所属用户消息的快照
+    p.chatHistory.add(ChatMessage(id: 'a1', role: 'ai', content: '好的', replyTo: 'u1'));
+    p.blockById(blockId)!.text = '又被改了。';
+    s.rollbackToMessage(p.id, 'a1');
+    expect(p.blockById(blockId)!.text, '原始第一句。');
+
+    // 没有关联快照的消息：提示且不改动
+    p.chatHistory.add(ChatMessage(id: 'u2', role: 'user', content: '没有快照'));
+    p.blockById(blockId)!.text = '保持不变。';
+    s.rollbackToMessage(p.id, 'u2');
+    expect(p.blockById(blockId)!.text, '保持不变。');
   });
 }
