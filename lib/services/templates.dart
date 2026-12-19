@@ -572,6 +572,8 @@ List<TaskRoute> defaultTaskRoutes() => [
       TaskRoute(task: AiTask.stylePolish, temperature: 0.6, maxTokens: 1500),
       TaskRoute(task: AiTask.titleSummary, temperature: 0.6, maxTokens: 600),
       TaskRoute(task: AiTask.materialFit, temperature: 0.4, maxTokens: 500),
+      TaskRoute(task: AiTask.suggestRevise, temperature: 0.6, maxTokens: 3000),
+      TaskRoute(task: AiTask.chat, temperature: 0.7, maxTokens: 1500),
     ];
 
 List<String> gradeOptions() => ['小学', '初一', '初二', '初三', '高一', '高二', '高三'];

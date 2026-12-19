@@ -79,7 +79,7 @@ class _TrashScreenState extends State<TrashScreen> {
             ),
         ],
       ),
-      body: Column(
+      body: PageFrame(maxWidth: 960, child: Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
@@ -235,7 +235,7 @@ class _TrashScreenState extends State<TrashScreen> {
                   ),
           ),
         ],
-      ),
+      )),
     );
   }
 }
@@ -327,6 +327,60 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
+  Future<void> _exportFull(AppState state) async {
+    final ok = await confirmDialog(
+      context,
+      title: '导出完整备份（含明文 API Key）？',
+      message:
+          '备份会包含「一切」：全部项目、对话记录、设置、厂商、模型、路由、Skill、模板、风格、用量、日志、回收站，以及明文 API Key（不加密）。\n\n拿到文件的人可以冒用你的 API Key，请只保存在自己信任的位置，不要发给别人或上传公开处。',
+      confirmText: '我知道了，导出',
+    );
+    if (!ok) return;
+    try {
+      final bytes = state.exportFullBackupZip();
+      final r = await saveAndShareBytes(
+        '曦城学-完整备份-${_stamp()}.zip',
+        bytes,
+        mimeType: 'application/zip',
+      );
+      if (mounted) showSnack(context, r);
+    } catch (e) {
+      if (mounted) showSnack(context, '导出失败：$e');
+    }
+  }
+
+  Future<void> _importFull(AppState state) async {
+    final ok = await confirmDialog(
+      context,
+      title: '导入完整备份（覆盖全部数据）？',
+      message: '会覆盖当前全部项目、设置、厂商、模型、API Key、用量、日志与回收站，当前数据不可恢复（建议先导出当前备份）。',
+      confirmText: '选择文件并覆盖',
+      danger: true,
+    );
+    if (!ok) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['zip'],
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final bytes = result.files.first.bytes;
+      if (bytes == null) {
+        if (mounted) showSnack(context, '读取文件失败');
+        return;
+      }
+      setState(() => _busy = true);
+      state.importBackupBytes(bytes);
+      if (mounted) setState(() => _busy = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        showSnack(context, '导入失败：${e is FormatException ? e.message : '文件格式不正确'}');
+      }
+    }
+  }
+
   Future<void> _copyConfig(AppState state) async {
     await Clipboard.setData(ClipboardData(text: state.exportConfigJson()));
     if (mounted) showSnack(context, '已复制脱敏配置（不含 API Key）');
@@ -352,7 +406,7 @@ class _BackupScreenState extends State<BackupScreen> {
     final projects = state.sortedProjects;
     return Scaffold(
       appBar: AppBar(title: const Text('备份与恢复')),
-      body: ListView(
+      body: PageFrame(maxWidth: 900, child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
         children: [
           Container(
@@ -376,7 +430,57 @@ class _BackupScreenState extends State<BackupScreen> {
               ],
             ),
           ),
-          const SectionTitle('导出备份'),
+          const SectionTitle('完整备份（一切，含明文 API Key）'),
+          AppCard(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '导出「一切」：全部项目与对话记录、设置、厂商、模型、路由、Skill、模板、风格、用量、日志、回收站，以及明文 API Key（不加密，换设备后无需重新填 Key）。',
+                  style: TextStyle(
+                      fontSize: 12, color: pal.muted, height: 1.5),
+                ),
+                const SizedBox(height: 7),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: pal.warn.withValues(alpha: .10),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.warning_amber_rounded,
+                          size: 15, color: pal.warn),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '安全提示：完整备份里的 API Key 是明文。请只保存在自己信任的地方，不要发给别人、上传公开网盘或提交进仓库。',
+                          style: TextStyle(
+                              fontSize: 11.5, color: pal.warn, height: 1.45),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 9),
+                FilledButton.icon(
+                  onPressed: () => _exportFull(state),
+                  icon: const Icon(Icons.archive_outlined, size: 18),
+                  label: const Text('导出完整备份（ZIP，含 API Key）'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : () => _importFull(state),
+                  icon: const Icon(Icons.unarchive_outlined, size: 18),
+                  label: const Text('导入完整备份（覆盖全部数据）'),
+                ),
+              ],
+            ),
+          ),
+          const SectionTitle('导出备份（不含 Key）'),
           AppCard(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -447,7 +551,7 @@ class _BackupScreenState extends State<BackupScreen> {
                 ),
                 const SizedBox(height: 7),
                 Text(
-                  '导入的备份包含配置时会合并厂商/模型/路由/自定义 Skill（API Key 不导出，需重新填写）。',
+                  '普通备份：项目按 ID 合并恢复；完整备份（含明文 API Key）会覆盖当前全部数据。',
                   style: TextStyle(fontSize: 11.5, color: pal.muted, height: 1.45),
                 ),
               ],
@@ -503,7 +607,7 @@ class _BackupScreenState extends State<BackupScreen> {
                 ),
               ),
         ],
-      ),
+      )),
     );
   }
 }
@@ -542,7 +646,7 @@ class StyleLibraryScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: ListView(
+      body: PageFrame(maxWidth: 900, child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
         children: [
           Container(
@@ -660,7 +764,7 @@ class StyleLibraryScreen extends StatelessWidget {
               ),
             ),
         ],
-      ),
+      )),
     );
   }
 }
@@ -845,6 +949,65 @@ class SettingsScreen extends StatelessWidget {
     state.updateSettings(s);
   }
 
+  String _stamp() {
+    final n = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${n.year}${two(n.month)}${two(n.day)}-${two(n.hour)}${two(n.minute)}';
+  }
+
+  Future<void> _exportFull(BuildContext context, AppState state) async {
+    final ok = await confirmDialog(
+      context,
+      title: '导出完整备份（含明文 API Key）？',
+      message:
+          '备份会包含「一切」：全部项目、对话记录、设置、厂商、模型、路由、Skill、模板、风格、用量、日志、回收站，以及明文 API Key（不加密，换设备后无需重新填 Key）。\n\n拿到文件的人可以冒用你的 API Key，请只保存在自己信任的位置，不要发给别人或上传公开处。',
+      confirmText: '我知道了，导出',
+    );
+    if (!ok) return;
+    try {
+      final bytes = state.exportFullBackupZip();
+      final r = await saveAndShareBytes(
+        '曦城学-完整备份-${_stamp()}.zip',
+        bytes,
+        mimeType: 'application/zip',
+      );
+      if (context.mounted) showSnack(context, r);
+    } catch (e) {
+      if (context.mounted) showSnack(context, '导出失败：$e');
+    }
+  }
+
+  Future<void> _importFull(BuildContext context, AppState state) async {
+    final ok = await confirmDialog(
+      context,
+      title: '导入完整备份（覆盖全部数据）？',
+      message: '会覆盖当前全部项目、设置、厂商、模型、API Key、用量、日志与回收站，当前数据不可恢复（建议先导出当前备份）。',
+      confirmText: '选择文件并覆盖',
+      danger: true,
+    );
+    if (!ok) return;
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['zip'],
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final bytes = result.files.first.bytes;
+      if (bytes == null) {
+        if (context.mounted) showSnack(context, '读取文件失败');
+        return;
+      }
+      if (!context.mounted) return;
+      state.importBackupBytes(bytes);
+      showSnack(context, '导入完成：已恢复完整备份（含明文 API Key）');
+    } catch (e) {
+      if (context.mounted) {
+        showSnack(context, '导入失败：${e is FormatException ? e.message : '文件格式不正确'}');
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -877,7 +1040,7 @@ class SettingsScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
-      body: ListView(
+      body: PageFrame(maxWidth: 900, child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 28),
         children: [
           card(
@@ -1061,11 +1224,71 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
           card(
+            title: '完整备份（一切，含明文 API Key）',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '把「一切」一键导出：全部项目与对话记录、设置、厂商、模型、路由、Skill、模板、个人风格、用量、日志、回收站，以及明文 API Key（不加密，导入后无需重新填 Key）。',
+                  style: TextStyle(
+                      fontSize: 12.5, color: pal.text, height: 1.55),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: pal.warn.withValues(alpha: .10),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.warning_amber_rounded,
+                          size: 15, color: pal.warn),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '安全提示：完整备份里的 API Key 是明文。请只保存在自己信任的位置，不要发给别人、上传公开网盘或提交进仓库。',
+                          style: TextStyle(
+                              fontSize: 11.5, color: pal.warn, height: 1.45),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.icon(
+                  onPressed: () => _exportFull(context, state),
+                  icon: const Icon(Icons.archive_outlined, size: 18),
+                  label: const Text('导出完整备份（ZIP，含 API Key）'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => _importFull(context, state),
+                  icon: const Icon(Icons.unarchive_outlined, size: 18),
+                  label: const Text('导入完整备份（覆盖全部数据）'),
+                ),
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const BackupScreen()),
+                    ),
+                    child: const Text('更多：不含 Key 的单项目备份 / 脱敏配置 →',
+                        style: TextStyle(fontSize: 12.5)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          card(
             title: '关于与数据',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('曦城学 1.0.0 · Flutter（Android + Web 同一套代码）',
+                Text('曦城学 1.1.0 · Flutter（Android + Web 同一套代码）',
                     style: TextStyle(fontSize: 12.5, color: pal.text)),
                 const SizedBox(height: 4),
                 Text(
@@ -1095,7 +1318,7 @@ class SettingsScreen extends StatelessWidget {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 }

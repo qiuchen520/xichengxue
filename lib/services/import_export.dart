@@ -419,7 +419,41 @@ class BackupBundle {
   final List<Project> projects;
   final Map<String, dynamic>? config;
 
-  const BackupBundle({required this.projects, this.config});
+  /// 是否为完整备份（含设置、厂商、模型、明文 API Key、用量、回收站等）。
+  final bool full;
+
+  /// 完整备份的原始 JSON（由 AppState 还原全部数据）。
+  final Map<String, dynamic> raw;
+
+  const BackupBundle({
+    required this.projects,
+    this.config,
+    this.full = false,
+    this.raw = const <String, dynamic>{},
+  });
+}
+
+/// 完整备份：把「一切」打包，含明文 API Key（不加密）。
+/// 文件内含敏感凭据，请妥善保管，不要发给他人或上传到公开位置。
+Uint8List buildFullBackupZip({
+  required Map<String, dynamic> dataJson,
+  required Map<String, String> apiKeys,
+}) {
+  final payload = <String, dynamic>{
+    ...dataJson,
+    'app': 'xichengxue',
+    'version': 2,
+    'exportedAt': DateTime.now().toIso8601String(),
+    'full': true,
+    'note': '完整备份：包含全部项目、配置与明文 API Key（未加密），请妥善保管。',
+    'apiKeys': apiKeys,
+  };
+  final bytes = utf8.encode(jsonEncode(payload));
+  final archive = Archive();
+  archive.addFile(ArchiveFile('backup.json', bytes.length, bytes));
+  final encoded = ZipEncoder().encode(archive);
+  if (encoded == null) throw const FormatException('ZIP 生成失败');
+  return Uint8List.fromList(encoded);
 }
 
 Uint8List buildProjectBackupZip(List<Project> projects,
@@ -478,7 +512,13 @@ BackupBundle parseProjectBackupZip(List<int> bytes) {
       .toList();
   final cfgRaw = map['config'];
   final config = cfgRaw is Map ? Map<String, dynamic>.from(cfgRaw) : null;
-  return BackupBundle(projects: projects, config: config);
+  final full = map['full'] == true;
+  return BackupBundle(
+    projects: projects,
+    config: config,
+    full: full,
+    raw: map,
+  );
 }
 
 /// 脱敏后的配置导出（不含 API Key）。

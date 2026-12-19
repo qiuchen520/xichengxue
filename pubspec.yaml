@@ -1,7 +1,7 @@
 name: xichengxue
 description: "曦城学 · 只面向个人使用的 AI 辅助写作 App（写作 / 审阅 / 精修 / 导出）"
 publish_to: "none"
-version: 1.0.0+1
+version: 1.1.0+3
 
 environment:
   sdk: ">=3.6.0 <4.0.0"

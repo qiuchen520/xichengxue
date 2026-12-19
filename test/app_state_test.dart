@@ -209,4 +209,90 @@ void main() {
     expect(s.data.trash, isEmpty);
     expect(p.id, isNotEmpty);
   });
+  test('按建议修改的目标块范围：跳过锁定/空块/表格', () async {
+    final s = await _state();
+    final p = s.createProject(title: '范围测试');
+    final ch = p.chapters.first;
+    final b1 = s.addBlock(p.id, ch.id, text: '第一块。');
+    final b2 = s.addBlock(p.id, ch.id, text: '第二块。');
+    final b3 = s.addBlock(p.id, ch.id, text: '锁定块。');
+    s.toggleBlockLock(p.id, b3.id);
+    s.addBlock(p.id, ch.id, text: '');
+    s.addBlock(p.id, ch.id, text: '表格 | 内容', type: BlockType.table);
+    expect(s.suggestTargets(p.id, scope: 'full').map((b) => b.id), [b1.id, b2.id]);
+    expect(s.suggestTargets(p.id, scope: 'chapter', chapterId: ch.id).length, 2);
+    expect(s.suggestTargets(p.id, scope: 'block', blockId: b1.id).map((b) => b.id), [b1.id]);
+    expect(s.suggestTargets(p.id, scope: 'block', blockId: b3.id), isEmpty);
+    final ch2 = s.addChapter(p.id, title: '第二章');
+    final b4 = s.addBlock(p.id, ch2.id, text: '第二章内容。');
+    expect(s.suggestTargets(p.id, scope: 'chapter', chapterId: ch2.id).map((b) => b.id), [b4.id]);
+  });
+
+  test('AI 对话记录：模型序列化与清空', () async {
+    final s = await _state();
+    final p = s.createProject(title: '对话测试');
+    p.chatHistory.add(ChatMessage(id: 'm1', role: 'user', content: '开头怎么改？'));
+    p.chatHistory.add(ChatMessage(id: 'm2', role: 'ai', content: '可以从一个画面切入。'));
+    final copy = Project.fromJson(p.toJson());
+    expect(copy.chatHistory.length, 2);
+    expect(copy.chatHistory.first.role, 'user');
+    expect(copy.chatHistory.last.content, '可以从一个画面切入。');
+    s.clearChat(p.id);
+    expect(p.chatHistory, isEmpty);
+  });
+
+  test('完整备份（含明文 API Key）：导出后可覆盖还原一切', () async {
+    final s = await _state();
+    final p = s.createProject(title: '完整备份测试');
+    s.addBlock(p.id, p.chapters.first.id, text: '正文内容。');
+    p.chatHistory.add(ChatMessage(id: 'msg-1', role: 'user', content: '帮我看看结尾'));
+    p.chatHistory.add(ChatMessage(id: 'msg-2', role: 'ai', content: '结尾可以回扣那盏灯。'));
+    final cfg = s.addProvider(
+      name: 'DeepSeek',
+      protocol: 'openai',
+      baseUrl: 'https://api.deepseek.com/v1',
+      apiKey: 'sk-plain-key-123',
+      seedModels: ['deepseek-chat'],
+    );
+    s.addManualModel(cfg.id, modelId: 'my-model', displayName: '我的模型');
+    s.addCustomSkill(name: '我的技能', description: '多用短句');
+    s.addStyleProfile('我的风格', '奶奶的菜园不大，却被她收拾得整整齐齐。清晨的露水还挂在菜叶上。');
+    s.updateSettings(s.data.settings.copy()
+      ..fontScale = 1.2
+      ..themeMode = 'dark');
+    s.data.usage.add(UsageRecord(
+      id: 'u-1',
+      task: AiTask.chat,
+      providerId: cfg.id,
+      modelId: 'deepseek-chat',
+      promptTokens: 10,
+      completionTokens: 5,
+      costUsd: 0.01,
+    ));
+    final bytes = s.exportFullBackupZip();
+    expect(bytes.isNotEmpty, isTrue);
+
+    await s.resetAll();
+    expect(s.data.projects, isEmpty);
+    expect(s.data.providers, isEmpty);
+    expect(s.hasApiKey(cfg.id), isFalse);
+    expect(s.data.settings.themeMode, isNot('dark'));
+
+    s.importBackupBytes(bytes);
+    expect(s.data.projects.length, 1);
+    expect(s.data.projects.first.title, '完整备份测试');
+    expect(s.data.projects.first.blocks.first.text, '正文内容。');
+    expect(s.data.projects.first.chatHistory.length, 2);
+    expect(s.data.projects.first.chatHistory.last.content, '结尾可以回扣那盏灯。');
+    expect(s.data.providers.length, 1);
+    expect(s.hasApiKey(cfg.id), isTrue);
+    expect(s.apiKeyOf(cfg.id), 'sk-plain-key-123');
+    expect(s.data.settings.fontScale, 1.2);
+    expect(s.data.settings.themeMode, 'dark');
+    expect(s.data.models.any((m) => m.id == 'my-model'), isTrue);
+    expect(s.data.skills.any((x) => x.name == '我的技能'), isTrue);
+    expect(s.data.styleProfiles.any((x) => x.name == '我的风格'), isTrue);
+    expect(s.data.usage.any((u) => u.id == 'u-1'), isTrue);
+    expect(s.data.routes.length, AiTask.values.length);
+  });
 }

@@ -147,6 +147,7 @@ enum ProposalKind {
   annotationFix,
   materialInsert,
   stylePolish,
+  suggest,
 }
 
 extension ProposalKindX on ProposalKind {
@@ -163,6 +164,7 @@ extension ProposalKindX on ProposalKind {
         ProposalKind.annotationFix => '批注整改',
         ProposalKind.materialInsert => '素材插入',
         ProposalKind.stylePolish => '去 AI 味',
+        ProposalKind.suggest => '按建议修改',
       };
 }
 
@@ -200,6 +202,8 @@ enum AiTask {
   stylePolish,
   titleSummary,
   materialFit,
+  suggestRevise,
+  chat,
 }
 
 extension AiTaskX on AiTask {
@@ -220,6 +224,8 @@ extension AiTaskX on AiTask {
         AiTask.stylePolish => '去 AI 味',
         AiTask.titleSummary => '标题摘要',
         AiTask.materialFit => '素材适配',
+        AiTask.suggestRevise => '按建议修改',
+        AiTask.chat => 'AI 对话',
       };
 
   /// 自动路由（质量优先）时的模型偏好关键词。
@@ -232,7 +238,9 @@ extension AiTaskX on AiTask {
         AiTask.reviewPlan ||
         AiTask.readerSim ||
         AiTask.radar ||
-        AiTask.stylePolish =>
+        AiTask.stylePolish ||
+        AiTask.suggestRevise ||
+        AiTask.chat =>
           true,
         _ => false,
       };
@@ -1450,6 +1458,35 @@ class ChecklistItem {
       };
 }
 
+/// AI 对话消息（按项目保存，可随时继续聊）。
+class ChatMessage {
+  String id;
+  String role; // user | ai
+  String content;
+  DateTime createdAt;
+
+  ChatMessage({
+    required this.id,
+    this.role = 'user',
+    required this.content,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
+        id: jStr(j['id']),
+        role: jStr(j['role'], 'user'),
+        content: jStr(j['content']),
+        createdAt: jDate(j['createdAt']),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'role': role,
+        'content': content,
+        'createdAt': createdAt.toIso8601String(),
+      };
+}
+
 class ReaderFeedback {
   String id;
   String persona;
@@ -1867,6 +1904,7 @@ class Project {
   Map<String, double> radar;
   String radarComment;
   List<ReaderFeedback> readerFeedback;
+  List<ChatMessage> chatHistory;
   List<String> selectedSkillIds;
   SkillParams skillParams;
   ContextScope contextScope;
@@ -1904,6 +1942,7 @@ class Project {
     Map<String, double>? radar,
     this.radarComment = '',
     List<ReaderFeedback>? readerFeedback,
+    List<ChatMessage>? chatHistory,
     List<String>? selectedSkillIds,
     SkillParams? skillParams,
     ContextScope? contextScope,
@@ -1933,6 +1972,7 @@ class Project {
         checkStats = checkStats ?? <String, dynamic>{},
         radar = radar ?? <String, double>{},
         readerFeedback = readerFeedback ?? [],
+        chatHistory = chatHistory ?? [],
         selectedSkillIds = selectedSkillIds ?? [],
         skillParams = skillParams ?? SkillParams(),
         contextScope = contextScope ?? ContextScope(),
@@ -1969,6 +2009,8 @@ class Project {
         radarComment: jStr(j['radarComment']),
         readerFeedback:
             jList(j['readerFeedback']).map(ReaderFeedback.fromJson).toList(),
+        chatHistory:
+            jList(j['chatHistory']).map(ChatMessage.fromJson).toList(),
         selectedSkillIds: jStrs(j['selectedSkillIds']),
         skillParams: SkillParams.fromJson(jMap(j['skillParams'])),
         contextScope: ContextScope.fromJson(jMap(j['contextScope'])),
@@ -2007,6 +2049,7 @@ class Project {
         'radar': radar,
         'radarComment': radarComment,
         'readerFeedback': readerFeedback.map((e) => e.toJson()).toList(),
+        'chatHistory': chatHistory.map((e) => e.toJson()).toList(),
         'selectedSkillIds': selectedSkillIds,
         'skillParams': skillParams.toJson(),
         'contextScope': contextScope.toJson(),

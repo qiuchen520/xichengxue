@@ -2463,6 +2463,174 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  /// 「按建议修改」的目标块：跳过锁定块、空块、图片块与表格块。
+  List<Block> suggestTargets(
+    String projectId, {
+    required String scope,
+    String? blockId,
+    String? chapterId,
+  }) {
+    final p = projectById(projectId);
+    if (p == null) return const [];
+    bool editable(Block b) =>
+        !b.isLocked &&
+        b.text.trim().isNotEmpty &&
+        b.type != BlockType.image &&
+        b.type != BlockType.table;
+    switch (scope) {
+      case 'block':
+        final b = blockId == null ? null : p.blockById(blockId);
+        return (b != null && editable(b)) ? [b] : const [];
+      case 'chapter':
+        var cid = chapterId ?? p.contextScope.chapterId;
+        if (cid.isEmpty && p.chapters.isNotEmpty) cid = p.chapters.first.id;
+        return p.sortedBlocks().where((b) => b.chapterId == cid && editable(b)).toList();
+      default:
+        return p.sortedBlocks().where(editable).toList();
+    }
+  }
+
+  /// 范围级「向 AI 提建议」：输入一条修改建议（当前块 / 当前章节 / 全文），
+  /// AI 只对需要修改的块生成修订提案；不直接覆盖原文，接受前自动快照。
+  Future<void> suggestReviseAction(
+    String projectId,
+    String suggestion, {
+    required String scope,
+    String? blockId,
+    String? chapterId,
+  }) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final text = suggestion.trim();
+    if (text.isEmpty) {
+      toast('先写下你的修改建议');
+      return;
+    }
+    final targets = suggestTargets(projectId,
+        scope: scope, blockId: blockId, chapterId: chapterId);
+    if (targets.isEmpty) {
+      toast(scope == 'block'
+          ? '这个块已锁定或为空，无法修改'
+          : '这个范围里没有可修改的块（锁定块、空块与表格/图片块会跳过）');
+      return;
+    }
+    final scopeLabel = scope == 'block'
+        ? '当前块'
+        : (scope == 'chapter' ? '当前章节' : '全文');
+    await runTask<void>(
+      task: AiTask.suggestRevise,
+      title: '按建议修改（$scopeLabel · ${targets.length} 块）',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final ids = targets.map((t) => t.id).toSet();
+        final current = cur.sortedBlocks().where((b) =>
+            ids.contains(b.id) &&
+            !b.isLocked &&
+            b.text.trim().isNotEmpty &&
+            b.type != BlockType.image &&
+            b.type != BlockType.table).toList();
+        if (current.isEmpty) {
+          toast('目标块已变化，请重试');
+          return;
+        }
+        final res = await tasks.suggestRevisions(
+          project: cur,
+          targets: current,
+          suggestion: text,
+          context: buildContext(cur),
+          cancel: cancel,
+        );
+        if (res.items.isEmpty) {
+          toast('AI 认为按这条建议没有需要修改的块');
+          return;
+        }
+        final snap = _snapshot(cur, '按建议修改前', 'beforeRefine');
+        cur.aiRoundSnapshotId = snap?.id ?? '';
+        var created = 0;
+        for (var i = 0; i < res.items.length; i++) {
+          final it = res.items[i];
+          final block = cur.blockById(it.blockId);
+          if (block == null || block.isLocked) continue;
+          final revised = it.revisedText.trim();
+          if (revised.isEmpty || revised == block.text.trim()) continue;
+          cur.proposals.insert(
+            0,
+            RevisionProposal(
+              id: newId('prop'),
+              kind: ProposalKind.suggest,
+              targetBlockId: block.id,
+              title: it.title.trim().isEmpty ? '按建议修改' : it.title.trim(),
+              reason: it.reason.trim().isEmpty
+                  ? '按你的建议：${_ex(text, 40)}'
+                  : it.reason.trim(),
+              confidence: it.confidence,
+              originalText: block.text,
+              revisedText: revised,
+              hunks: buildHunks(block.text, revised, idPrefix: 'h'),
+              tokens: i == 0 ? res.meta.totalTokens : 0,
+              costUsd: i == 0 ? res.meta.costUsd : 0,
+              aiFlavor: false,
+              lockOnAccept: cur.skillParams.lockBlocks,
+            ),
+          );
+          created++;
+        }
+        cur.updatedAt = DateTime.now();
+        _changed();
+        toast(created == 0
+            ? 'AI 没有生成可用的修改，可调整建议后重试'
+            : '已生成 $created 个修订提案，去正文「待审阅修订提案」里逐条查看');
+      },
+    );
+  }
+
+  // ------------------------------ AI 对话 ------------------------------
+
+  /// 发送一条对话消息；用户消息立即入历史，AI 回复成功后再追加（失败可重试，不会重复）。
+  Future<void> sendChatMessage(String projectId, String text) async {
+    final p0 = projectById(projectId);
+    if (p0 == null) return;
+    final t = text.trim();
+    if (t.isEmpty) return;
+    p0.chatHistory.add(ChatMessage(id: newId('msg'), role: 'user', content: t));
+    p0.updatedAt = DateTime.now();
+    _changed();
+    await runTask<void>(
+      task: AiTask.chat,
+      title: 'AI 对话',
+      projectId: projectId,
+      work: (cancel) async {
+        final cur = projectById(projectId);
+        if (cur == null) return;
+        final res = await tasks.chatReply(
+          project: cur,
+          history: cur.chatHistory,
+          context: buildContext(cur),
+          cancel: cancel,
+        );
+        if (res.text.trim().isEmpty) {
+          toast('AI 没有返回内容，可重试');
+          return;
+        }
+        cur.chatHistory.add(
+            ChatMessage(id: newId('msg'), role: 'ai', content: res.text.trim()));
+        cur.updatedAt = DateTime.now();
+        _changed();
+      },
+    );
+  }
+
+  void clearChat(String projectId) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    p.chatHistory.clear();
+    p.updatedAt = DateTime.now();
+    _changed();
+    toast('已清空对话记录');
+  }
+
   Future<void> generateOutline(String projectId) async {
     final p = projectById(projectId);
     if (p == null) return;
@@ -3862,9 +4030,90 @@ class AppState extends ChangeNotifier {
     return buildProjectBackupZip(list, config: cfg);
   }
 
+  /// 完整备份：项目 + 全部设置/厂商/模型/路由/Skill/模板/风格/用量/日志/回收站
+  /// + 明文 API Key（不加密）。导出文件含敏感凭据，由用户自行妥善保管。
+  Uint8List exportFullBackupZip() {
+    return buildFullBackupZip(
+      dataJson: data.toJson(),
+      apiKeys: Map<String, String>.of(_apiKeys),
+    );
+  }
+
+  void _applyFullBackup(Map<String, dynamic> raw) {
+    final oldProviderIds = data.providers.map((p) => p.id).toSet();
+    // 替换项目
+    data.projects = jList(raw['projects']).map(Project.fromJson).toList();
+    if (raw['settings'] is Map) {
+      data.settings = AppSettings.fromJson(jMap(raw['settings']));
+    }
+    if (raw['providers'] is List) {
+      data.providers =
+          jList(raw['providers']).map(ProviderConfig.fromJson).toList();
+    }
+    if (raw['models'] is List) {
+      data.models = jList(raw['models']).map(ModelInfo.fromJson).toList();
+    }
+    if (raw['routes'] is List) {
+      data.routes = jList(raw['routes']).map(TaskRoute.fromJson).toList();
+    }
+    if (raw['skills'] is List) {
+      data.skills = jList(raw['skills']).map(Skill.fromJson).toList();
+    }
+    if (raw['skillPresets'] is List) {
+      data.skillPresets =
+          jList(raw['skillPresets']).map(SkillPreset.fromJson).toList();
+    }
+    if (raw['requirementTemplates'] is List) {
+      data.requirementTemplates = jList(raw['requirementTemplates'])
+          .map(RequirementTemplate.fromJson)
+          .toList();
+    }
+    if (raw['styleProfiles'] is List) {
+      data.styleProfiles =
+          jList(raw['styleProfiles']).map(StyleProfile.fromJson).toList();
+    }
+    if (raw['usage'] is List) {
+      data.usage = jList(raw['usage']).map(UsageRecord.fromJson).toList();
+    }
+    if (raw['logs'] is List) {
+      data.logs = jList(raw['logs']).map(RequestLog.fromJson).toList();
+    }
+    if (raw['trash'] is List) {
+      data.trash = jList(raw['trash']).map(TrashRecord.fromJson).toList();
+    }
+    if (raw['recentSkillIds'] is List) {
+      data.recentSkillIds = jStrs(raw['recentSkillIds']);
+    }
+    // 还原 API Key（明文）
+    _apiKeys.clear();
+    final keys = jStrMap(raw['apiKeys']);
+    final validIds = data.providers.map((p) => p.id).toSet();
+    for (final e in keys.entries) {
+      if (validIds.contains(e.key) && e.value.trim().isNotEmpty) {
+        _apiKeys[e.key] = e.value.trim();
+        _storeKeyAsync(e.key, e.value.trim());
+      }
+    }
+    // 清理已不存在厂商的旧 Key
+    for (final oldId in oldProviderIds) {
+      if (!validIds.contains(oldId)) {
+        _keyStore.delete(oldId).then((_) {}, onError: (Object _) {});
+      }
+    }
+    connResults.clear();
+    _ensureDefaults();
+  }
+
   void importBackupBytes(Uint8List bytes) {
     try {
       final bundle = parseProjectBackupZip(bytes);
+      if (bundle.full) {
+        _applyFullBackup(bundle.raw);
+        _changed();
+        toast(
+            '已从完整备份恢复全部数据：${data.projects.length} 个项目、${data.providers.length} 个厂商、${data.models.length} 个模型，API Key 已一并还原');
+        return;
+      }
       var count = 0;
       for (final p in bundle.projects) {
         final idx = data.projects.indexWhere((x) => x.id == p.id);

@@ -168,6 +168,8 @@ Future<T?> showAppSheet<T>(
     isScrollControlled: true,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
+    // 平板/宽屏时限制面板宽度并居中，避免横向被拉得过扁。
+    constraints: const BoxConstraints(maxWidth: 640),
     builder: (ctx) {
       final pal = ctx.pal;
       return Container(
@@ -216,6 +218,30 @@ Future<T?> showAppSheet<T>(
     },
   );
 }
+
+/// 平板 / 桌面宽屏适配：内容超过 maxWidth 时居中并限制宽度，避免单列被拉得过扁。
+class PageFrame extends StatelessWidget {
+  final Widget child;
+  final double maxWidth;
+
+  const PageFrame({super.key, required this.child, this.maxWidth = 900});
+
+  @override
+  Widget build(BuildContext context) {
+    final w = MediaQuery.sizeOf(context).width;
+    if (w <= maxWidth + 40) return child;
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: child,
+      ),
+    );
+  }
+}
+
+/// 判断当前是否为平板 / 宽屏布局。
+bool isWideScreen(BuildContext context, [double breakpoint = 760]) =>
+    MediaQuery.sizeOf(context).width >= breakpoint;
 
 class AppCard extends StatelessWidget {
   final Widget child;

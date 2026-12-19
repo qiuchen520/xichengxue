@@ -212,7 +212,7 @@ class _ProposalReviewScreenState extends State<ProposalReviewScreen> {
           ),
         ],
       ),
-      body: Column(
+      body: PageFrame(maxWidth: 900, child: Column(
         children: [
           Expanded(
             child: ListView(
@@ -610,7 +610,7 @@ class _ProposalReviewScreenState extends State<ProposalReviewScreen> {
               ),
             ),
         ],
-      ),
+      )),
     );
   }
 

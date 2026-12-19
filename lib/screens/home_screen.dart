@@ -25,36 +25,103 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: IndexedStack(
-        index: _index,
-        children: const [
-          _DocsTab(),
-          _StatsTab(),
-          _MineTab(),
-        ],
+    final pal = context.pal;
+    const pages = <Widget>[
+      _DocsTab(),
+      _StatsTab(),
+      _MineTab(),
+    ];
+    const railDestinations = <NavigationRailDestination>[
+      NavigationRailDestination(
+        icon: Icon(Icons.library_books_outlined),
+        selectedIcon: Icon(Icons.library_books_rounded),
+        label: Text('文档'),
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.library_books_outlined),
-            selectedIcon: Icon(Icons.library_books_rounded),
-            label: '文档',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.insights_outlined),
-            selectedIcon: Icon(Icons.insights_rounded),
-            label: '统计',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded),
-            label: '我的',
-          ),
-        ],
+      NavigationRailDestination(
+        icon: Icon(Icons.insights_outlined),
+        selectedIcon: Icon(Icons.insights_rounded),
+        label: Text('统计'),
       ),
+      NavigationRailDestination(
+        icon: Icon(Icons.person_outline_rounded),
+        selectedIcon: Icon(Icons.person_rounded),
+        label: Text('我的'),
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 平板 / 横屏：左侧导航栏 + 居中内容，避免全屏宽单列显得「扁」。
+        if (constraints.maxWidth >= 760) {
+          return Scaffold(
+            body: Row(
+              children: [
+                Container(
+                  decoration: BoxDecoration(
+                    color: pal.card,
+                    border: Border(right: BorderSide(color: pal.line)),
+                  ),
+                  child: SafeArea(
+                    right: false,
+                    child: NavigationRail(
+                      selectedIndex: _index,
+                      onDestinationSelected: (i) =>
+                          setState(() => _index = i),
+                      labelType: NavigationRailLabelType.all,
+                      backgroundColor: Colors.transparent,
+                      indicatorColor: pal.accentSoft,
+                      selectedIconTheme:
+                          IconThemeData(color: pal.accentDeep, size: 23),
+                      unselectedIconTheme:
+                          IconThemeData(color: pal.muted, size: 23),
+                      selectedLabelTextStyle: TextStyle(
+                        color: pal.accentDeep,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      unselectedLabelTextStyle: TextStyle(
+                        color: pal.muted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      destinations: railDestinations,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: PageFrame(
+                    maxWidth: 1000,
+                    child: IndexedStack(index: _index, children: pages),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        return Scaffold(
+          body: IndexedStack(index: _index, children: pages),
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: _index,
+            onDestinationSelected: (i) => setState(() => _index = i),
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.library_books_outlined),
+                selectedIcon: Icon(Icons.library_books_rounded),
+                label: '文档',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.insights_outlined),
+                selectedIcon: Icon(Icons.insights_rounded),
+                label: '统计',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.person_outline_rounded),
+                selectedIcon: Icon(Icons.person_rounded),
+                label: '我的',
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -307,10 +374,32 @@ class _DocsTabState extends State<_DocsTab> {
                         : null,
                   )
                 else
-                  ...projects.map((p) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: _projectCard(context, state, p),
-                      )),
+                  LayoutBuilder(builder: (ctx, c) {
+                    final cards = [
+                      for (final p in projects) _projectCard(ctx, state, p)
+                    ];
+                    // 平板 / 宽屏：文档卡片两列排布，避免一行拉得太长。
+                    if (c.maxWidth >= 720) {
+                      final w = (c.maxWidth - 10) / 2;
+                      return Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          for (final card in cards)
+                            SizedBox(width: w, child: card),
+                        ],
+                      );
+                    }
+                    return Column(
+                      children: [
+                        for (final card in cards)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: card,
+                          ),
+                      ],
+                    );
+                  }),
               ],
             ),
           ),

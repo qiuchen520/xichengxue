@@ -158,6 +158,14 @@ XichengxueApp (MaterialApp + ChangeNotifierProvider<AppState> + 主题/缩放)
 **密钥安全**：只写 `flutter_secure_storage`；不进入导出 JSON、日志、请求体之外的任何地方；日志仅模型/耗时/token/错误码；导出的配置带 `note` 说明不含 Key。
 **成本统计**：每次成功请求记 `UsageRecord`（task/project/provider/model/prompt/completion tokens/估算费用/耗时）；`monthSpend` / `monthTokens` / `overBudget`；按任务与文档聚合；预算在首页、统计页、成本页提醒。
 
+## 10.1 v1.1 增量：AI 对话 / 按建议修改 / 平板适配 / 完整备份
+
+- 新增 `AiTask.chat`、`AiTask.suggestRevise`、`ProposalKind.suggest`；`AiTasks.chatReply` 用纯文本对话（带正文/大纲/记忆上下文与最近 14 条历史），`AiTasks.suggestRevisions` 返回按块的修订并校验 blockId 必须属于目标块。
+- `AppState.sendChatMessage`：用户消息先入 `Project.chatHistory`，AI 回复成功再追加（失败可重试不重复）；`clearChat` 清空记录。
+- `AppState.suggestReviseAction`：`suggestTargets` 计算范围（当前块 / 当前章节 / 全文）内可改块（跳过锁定、空块、表格、图片），生成 `ProposalKind.suggest` 提案并保存快照，`aiRoundSnapshotId` 指向该快照。
+- 响应式：`PageFrame`（限宽居中）、`showAppSheet` 限宽 640、首页 `NavigationRail` + 双列文档、编辑器页签限宽、各管理页限宽。
+- 完整备份：`buildFullBackupZip` 写入 `full: true` 与 `apiKeys`（明文）；`AppState.exportFullBackupZip` / `importBackupBytes` 识别完整备份后覆盖还原全部数据与 Key（旧版 v1 备份仍按项目合并）。
+
 ## 11. 给代码生成 AI 的第二轮提示词（按模块迭代用）
 
 ```text

@@ -149,7 +149,7 @@ class _ApiSettingsScreenState extends State<ApiSettingsScreen> {
           ),
         ],
       ),
-      body: ListView(
+      body: PageFrame(maxWidth: 900, child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
         children: [
           Container(
@@ -211,7 +211,7 @@ class _ApiSettingsScreenState extends State<ApiSettingsScreen> {
             for (final cfg in state.data.providers)
               _providerCard(context, state, cfg),
         ],
-      ),
+      )),
     );
   }
 
@@ -933,7 +933,7 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
           ),
         ],
       ),
-      body: ListView(
+      body: PageFrame(maxWidth: 900, child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 26),
         children: [
           SizedBox(
@@ -1270,7 +1270,7 @@ class _ModelManagementScreenState extends State<ModelManagementScreen> {
             ),
           ],
         ],
-      ),
+      )),
     );
   }
 }
@@ -1483,7 +1483,7 @@ class TaskRoutesScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: ListView(
+      body: PageFrame(maxWidth: 900, child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
         children: [
           Container(
@@ -1541,7 +1541,7 @@ class TaskRoutesScreen extends StatelessWidget {
           for (final task in AiTask.values)
             _routeCard(context, state, task, models, modelDropdown),
         ],
-      ),
+      )),
     );
   }
 
@@ -1723,7 +1723,7 @@ class CostStatsScreen extends StatelessWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('成本与预算')),
-      body: ListView(
+      body: PageFrame(maxWidth: 900, child: ListView(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 28),
         children: [
           Container(
@@ -1974,7 +1974,7 @@ class CostStatsScreen extends StatelessWidget {
             ),
           ),
         ],
-      ),
+      )),
     );
   }
 

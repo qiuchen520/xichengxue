@@ -7,6 +7,7 @@ import '../../models/models.dart';
 import '../../state/app_state.dart';
 import '../../theme.dart';
 import '../../widgets/common.dart';
+import '../ai_chat_screen.dart';
 import '../block_editor_sheet.dart';
 import '../panels.dart';
 import '../proposal_review_screen.dart';
@@ -391,6 +392,22 @@ class _BodyTabState extends State<BodyTab> {
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(0, 34),
                     padding: const EdgeInsets.symmetric(horizontal: 11),
+                    textStyle: const TextStyle(
+                        fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                OutlinedButton.icon(
+                  onPressed: () => showAiSuggestSheet(
+                    context,
+                    widget.projectId,
+                    chapterId: chapterId,
+                  ),
+                  icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                  label: const Text('向 AI 提建议'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                     textStyle: const TextStyle(
                         fontSize: 12.5, fontWeight: FontWeight.w600),
                   ),
@@ -951,6 +968,14 @@ class _BodyTabState extends State<BodyTab> {
                             targetId: b.id,
                           );
                           break;
+                        case 'suggest':
+                          await showAiSuggestSheet(
+                            context,
+                            widget.projectId,
+                            chapterId: b.chapterId,
+                            initialBlockId: b.id,
+                          );
+                          break;
                         case 'split':
                           await _split(b);
                           break;
@@ -995,6 +1020,7 @@ class _BodyTabState extends State<BodyTab> {
                     },
                     itemBuilder: (ctx) => [
                       const PopupMenuItem(value: 'edit', child: Text('编辑')),
+                      const PopupMenuItem(value: 'suggest', child: Text('提建议修改此块')),
                       const PopupMenuItem(value: 'ann', child: Text('加批注')),
                       const PopupMenuItem(value: 'split', child: Text('拆分')),
                       const PopupMenuItem(value: 'merge', child: Text('与下一块合并')),

@@ -10,6 +10,7 @@ import '../services/save_file.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'ai_chat_screen.dart';
 import 'tabs/body_tab.dart';
 import 'tabs/check_tab.dart';
 import 'tabs/outline_tab.dart';
@@ -222,6 +223,13 @@ class _EditorScreenState extends State<EditorScreen>
         ),
         actions: [
           IconButton(
+            tooltip: 'AI 写作对话',
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => AiChatScreen(projectId: widget.projectId),
+            )),
+            icon: Icon(Icons.forum_outlined, color: pal.text),
+          ),
+          IconButton(
             tooltip: '导出与备份',
             onPressed: () => _export(p),
             icon: Icon(Icons.ios_share_rounded, color: pal.text),
@@ -253,14 +261,19 @@ class _EditorScreenState extends State<EditorScreen>
           preferredSize: const Size.fromHeight(46),
           child: Column(
             children: [
-              TabBar(
-                controller: _tab,
-                tabs: const [
-                  Tab(text: '审题'),
-                  Tab(text: '大纲'),
-                  Tab(text: '正文'),
-                  Tab(text: '检查'),
-                ],
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 640),
+                  child: TabBar(
+                    controller: _tab,
+                    tabs: const [
+                      Tab(text: '审题'),
+                      Tab(text: '大纲'),
+                      Tab(text: '正文'),
+                      Tab(text: '检查'),
+                    ],
+                  ),
+                ),
               ),
               Container(height: 1, color: pal.line),
             ],
@@ -274,16 +287,28 @@ class _EditorScreenState extends State<EditorScreen>
             child: TabBarView(
               controller: _tab,
               children: [
-                RequirementTab(
-                  projectId: widget.projectId,
-                  onGoOutline: () => _tab.animateTo(1),
+                _TabFrame(
+                  maxWidth: 900,
+                  child: RequirementTab(
+                    projectId: widget.projectId,
+                    onGoOutline: () => _tab.animateTo(1),
+                  ),
                 ),
-                OutlineTab(
-                  projectId: widget.projectId,
-                  onGoBody: () => _tab.animateTo(2),
+                _TabFrame(
+                  maxWidth: 880,
+                  child: OutlineTab(
+                    projectId: widget.projectId,
+                    onGoBody: () => _tab.animateTo(2),
+                  ),
                 ),
-                BodyTab(projectId: widget.projectId),
-                CheckTab(projectId: widget.projectId),
+                _TabFrame(
+                  maxWidth: 920,
+                  child: BodyTab(projectId: widget.projectId),
+                ),
+                _TabFrame(
+                  maxWidth: 960,
+                  child: CheckTab(projectId: widget.projectId),
+                ),
               ],
             ),
           ),
@@ -381,6 +406,25 @@ class _TaskBar extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+
+/// 编辑器页签内容在平板 / 宽屏上限制可读宽度并居中。
+class _TabFrame extends StatelessWidget {
+  final Widget child;
+  final double maxWidth;
+
+  const _TabFrame({required this.child, required this.maxWidth});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: child,
       ),
     );
   }
