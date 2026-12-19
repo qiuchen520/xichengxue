@@ -1909,6 +1909,8 @@ class AppSettings {
         keepRecentSnapshots: jInt(j['keepRecentSnapshots'], 20),
         routingMode: jStr(j['routingMode'], 'auto'),
         keyboardShortcuts: jBool(j['keyboardShortcuts'], true),
+        paletteId: jStr(j['paletteId'], 'ink'),
+        streamingMigrated: jBool(j['streamingMigrated']),
       );
 
   Map<String, dynamic> toJson() => {
