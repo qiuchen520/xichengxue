@@ -2154,3 +2154,156 @@ Future<void> showChangeMapPanel(
     },
   );
 }
+
+
+// ===========================================================================
+// 写作工具入口（替代正文底部一排按钮，集中到一个面板）
+// ===========================================================================
+
+Future<void> showToolsSheet(
+  BuildContext context,
+  String projectId, {
+  required void Function(String key) onOpen,
+  void Function(String blockId)? onJump,
+}) {
+  return showAppSheet<void>(
+    context,
+    title: '写作工具',
+    heightFactor: 0.7,
+    builder: (ctx) {
+      final state = ctx.watch<AppState>();
+      final pal = ctx.pal;
+      final p = state.projectById(projectId);
+      if (p == null) return const EmptyHint(title: '文档不存在');
+      final undone = p.planItems.where((i) => !i.done).length;
+      final items = <({String key, IconData icon, String label, String? badge})>[
+        (
+          key: 'ann',
+          icon: Icons.chat_bubble_outline_rounded,
+          label: '批注',
+          badge: p.openAnnotations.isEmpty ? null : '${p.openAnnotations.length}'
+        ),
+        (
+          key: 'plan',
+          icon: Icons.task_alt_rounded,
+          label: '修改计划',
+          badge: undone == 0 ? null : '$undone'
+        ),
+        (
+          key: 'snap',
+          icon: Icons.history_rounded,
+          label: '版本快照',
+          badge: p.snapshots.isEmpty ? null : '${p.snapshots.length}'
+        ),
+        (
+          key: 'mem',
+          icon: Icons.psychology_alt_outlined,
+          label: '记忆摘要',
+          badge: p.memories.isEmpty ? null : '${p.memories.length}'
+        ),
+        (
+          key: 'mat',
+          icon: Icons.collections_bookmark_outlined,
+          label: '素材与引用',
+          badge: p.materials.isEmpty ? null : '${p.materials.length}'
+        ),
+        (
+          key: 'ins',
+          icon: Icons.lightbulb_outline_rounded,
+          label: '灵感箱',
+          badge: p.inspirations.isEmpty ? null : '${p.inspirations.length}'
+        ),
+        (
+          key: 'char',
+          icon: Icons.people_outline_rounded,
+          label: '人物卡',
+          badge: p.characters.isEmpty ? null : '${p.characters.length}'
+        ),
+        (
+          key: 'time',
+          icon: Icons.timeline_rounded,
+          label: '时间线',
+          badge: p.timeline.isEmpty ? null : '${p.timeline.length}'
+        ),
+        (key: 'map', icon: Icons.map_outlined, label: '变更地图', badge: null),
+      ];
+      final width = MediaQuery.sizeOf(ctx).width;
+      final cols = width >= 600 ? 4 : 3;
+      return GridView.count(
+        crossAxisCount: cols,
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: 1.02,
+        children: [
+          for (final it in items)
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  onOpen(it.key);
+                },
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: pal.bg,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: pal.line),
+                  ),
+                  child: Stack(
+                    children: [
+                      Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: pal.accentSoft,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(it.icon,
+                                  size: 20, color: pal.accentDeep),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(it.label,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: pal.text)),
+                          ],
+                        ),
+                      ),
+                      if (it.badge != null)
+                        Positioned(
+                          right: 0,
+                          top: 0,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: pal.accent,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              it.badge!,
+                              style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}

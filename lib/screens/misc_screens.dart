@@ -1008,6 +1008,54 @@ class SettingsScreen extends StatelessWidget {
     }
   }
 
+  Widget _paletteChip(
+      BuildContext context, AppState state, PaletteSpec spec, bool selected) {
+    final pal = context.pal;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () {
+        final ns = state.data.settings.copy()..paletteId = spec.id;
+        state.updateSettings(ns);
+        showSnack(context, '已切换配色：${spec.name}');
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? spec.accentSoft : pal.bg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? spec.accent.withValues(alpha: .65) : pal.line,
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: spec.accent,
+                shape: BoxShape.circle,
+                border: Border.all(color: spec.ink, width: 2),
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text(spec.name,
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: pal.text)),
+            if (selected) ...[
+              const SizedBox(width: 3),
+              Icon(Icons.check_rounded, size: 13, color: spec.accentDeep),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
@@ -1067,6 +1115,17 @@ class SettingsScreen extends StatelessWidget {
                     textStyle:
                         WidgetStateProperty.all(const TextStyle(fontSize: 12)),
                   ),
+                ),
+                const SizedBox(height: 12),
+                Text('配色', style: TextStyle(fontSize: 12, color: pal.muted)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final spec in palettePresets)
+                      _paletteChip(context, state, spec, s.paletteId == spec.id),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -1288,7 +1347,7 @@ class SettingsScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('曦城学 1.1.0 · Flutter（Android + Web 同一套代码）',
+                Text('曦城学 1.2.0 · Flutter（Android + Web 同一套代码）',
                     style: TextStyle(fontSize: 12.5, color: pal.text)),
                 const SizedBox(height: 4),
                 Text(

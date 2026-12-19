@@ -1659,7 +1659,7 @@ class TaskRoutesScreen extends StatelessWidget {
                     dense: true,
                     title: Text('流式输出',
                         style: TextStyle(fontSize: 12.5, color: pal.text)),
-                    subtitle: Text('OpenAI 兼容 / Ollama 生效',
+                    subtitle: Text('全部协议支持，可逐项关闭',
                         style: TextStyle(fontSize: 10.5, color: pal.muted)),
                     value: r.stream,
                     onChanged: (v) => state.updateRoute(_copy(r, stream: v)),

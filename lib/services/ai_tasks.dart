@@ -553,6 +553,8 @@ $buf
     String annotationContext = '',
     String styleHint = '',
     String extraContext = '',
+    bool deepThink = false,
+    String? modelKeyOverride,
     CancelToken? cancel,
   }) async {
     final p = params ?? SkillParams();
@@ -575,6 +577,8 @@ $buf
       system: '$_systemBase\n\n本次任务：${kind.label}。${_kindInstruction(kind, p)}\n'
           '要求：只修改这一个块，保持它与上下文衔接自然；不要输出标题、解释或 Markdown；'
           '只要返回修改后的完整块文本（revisedText），不要返回差异。不确定的内容不要编造。',
+      deepThink: deepThink,
+      modelKeyOverride: modelKeyOverride,
       user: '''${_brief(project)}
 ${_aux('${context.isEmpty ? '' : '$context\n'}$extraContext')}
 需要修改的块（类型：${_blockLabel(block.type)}${block.tag.isEmpty ? '' : '，功能标签：${block.tag}'}）：
@@ -970,6 +974,8 @@ ${_renderBlocks(project)}
     required List<Block> targets,
     required String suggestion,
     String context = '',
+    bool deepThink = false,
+    String? modelKeyOverride,
     CancelToken? cancel,
   }) async {
     const schema = {
@@ -1013,7 +1019,9 @@ $buf
 返回 JSON：{"items": [{"blockId": "块 id", "title": "提案短标题", "reason": "为什么这样改（具体到原文）", "confidence": 0.85, "revisedText": "修改后的完整块文本"}]}''',
       schema: schema,
       projectId: project.id,
+      deepThink: deepThink,
       cancel: cancel,
+      modelKeyOverride: modelKeyOverride,
     );
     final data = jMap(res.data);
     final validIds = targets.map((b) => b.id).toSet();
@@ -1039,6 +1047,11 @@ $buf
     required Project project,
     required List<ChatMessage> history,
     String context = '',
+    List<String> selectedBlockIds = const [],
+    bool deepThink = false,
+    String? modelKeyOverride,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
     CancelToken? cancel,
   }) async {
     final recent = history.length > 14
@@ -1055,10 +1068,31 @@ $buf
         buf.writeln('${m.role == 'user' ? '学生' : 'AI'}：$clipped');
       }
     }
+    if (selectedBlockIds.isNotEmpty) {
+      final all = project.sortedBlocks();
+      final picked = <String>[];
+      for (var i = 0; i < all.length; i++) {
+        final b = all[i];
+        if (selectedBlockIds.contains(b.id)) {
+          picked.add('[B${i + 1}｜id=${b.id}] ${b.text.trim()}');
+        }
+      }
+      if (picked.isNotEmpty) {
+        buf.writeln();
+        buf.writeln('【学生当前勾选/划重点的块（请优先围绕这些块回答与修改）】');
+        for (final line in picked) {
+          buf.writeln(line);
+        }
+      }
+    }
     buf.writeln();
     buf.writeln('请回复学生最后一条消息。只输出回复正文，不要 JSON，不要 Markdown 代码块，不要输出思考过程。');
     final res = await ai.chat(
       task: AiTask.chat,
+      deepThink: deepThink,
+      modelKeyOverride: modelKeyOverride,
+      onTextDelta: onTextDelta,
+      onReasoningDelta: onReasoningDelta,
       system: '''你是「曦城学」的语文写作教练，正在和一名中国中学生本人聊他的这篇作文。
 要求：
 1. 只输出回复正文，不要 JSON，不要 Markdown 代码块，不要解释你在做什么。

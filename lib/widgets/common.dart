@@ -507,3 +507,102 @@ Future<String?> promptContentDialog(
   controller.dispose();
   return result;
 }
+
+
+/// 换配色面板（首页 / 设置共用）。
+Future<void> showPaletteSheet(BuildContext context) {
+  return showAppSheet<void>(
+    context,
+    title: '换配色',
+    heightFactor: 0.78,
+    builder: (ctx) {
+      final state = ctx.watch<AppState>();
+      final pal = ctx.pal;
+      final cur = state.data.settings.paletteId;
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
+        children: [
+          Text(
+            '配色会同时影响首页、编辑器、AI 优化与所有面板；深色 / 高对比模式会自动匹配。选一个喜欢的试试。',
+            style: TextStyle(fontSize: 12.5, color: pal.muted, height: 1.5),
+          ),
+          const SizedBox(height: 10),
+          for (final spec in palettePresets)
+            InkWell(
+              borderRadius: BorderRadius.circular(15),
+              onTap: () {
+                final ns = state.data.settings.copy()..paletteId = spec.id;
+                state.updateSettings(ns);
+                Navigator.pop(ctx);
+                showSnack(context, '已切换配色：${spec.name}');
+              },
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: cur == spec.id ? spec.accentSoft : pal.bg,
+                  borderRadius: BorderRadius.circular(15),
+                  border: Border.all(
+                    color: cur == spec.id
+                        ? spec.accent.withValues(alpha: .65)
+                        : pal.line,
+                    width: cur == spec.id ? 1.5 : 1,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    _paletteSwatch(spec),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(spec.name,
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.text)),
+                          const SizedBox(height: 2),
+                          Text(spec.description,
+                              style: TextStyle(
+                                  fontSize: 11.5, color: pal.muted)),
+                        ],
+                      ),
+                    ),
+                    if (cur == spec.id)
+                      Icon(Icons.check_circle_rounded,
+                          size: 20, color: spec.accentDeep)
+                    else
+                      Icon(Icons.circle_outlined, size: 18, color: pal.muted),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
+Widget _paletteSwatch(PaletteSpec spec) {
+  Widget dot(Color c, {bool outline = false}) => Container(
+        width: 22,
+        height: 22,
+        decoration: BoxDecoration(
+          color: c,
+          shape: BoxShape.circle,
+          border: outline ? Border.all(color: const Color(0x33000000)) : null,
+        ),
+      );
+  return SizedBox(
+    width: 52,
+    height: 34,
+    child: Stack(
+      children: [
+        Positioned(left: 0, top: 6, child: dot(spec.bg, outline: true)),
+        Positioned(left: 15, top: 0, child: dot(spec.ink)),
+        Positioned(left: 30, top: 6, child: dot(spec.accent)),
+      ],
+    ),
+  );
+}

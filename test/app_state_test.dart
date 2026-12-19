@@ -19,6 +19,9 @@ void main() {
     expect(s.data.requirementTemplates, isNotEmpty);
     expect(s.data.routes.length, AiTask.values.length);
     expect(s.data.projects, isEmpty);
+    // v1.2：默认所有任务开启流式输出
+    expect(s.data.settings.streamingMigrated, isTrue);
+    expect(s.data.routes.every((r) => r.stream), isTrue);
   });
 
   test('项目、章节、正文与锁定：删除走提案，接受后进回收站可恢复', () async {
@@ -257,9 +260,12 @@ void main() {
     s.addManualModel(cfg.id, modelId: 'my-model', displayName: '我的模型');
     s.addCustomSkill(name: '我的技能', description: '多用短句');
     s.addStyleProfile('我的风格', '奶奶的菜园不大，却被她收拾得整整齐齐。清晨的露水还挂在菜叶上。');
+    p.chatModelKey = '${cfg.id}::deepseek-chat';
+    p.chatDeepThink = true;
     s.updateSettings(s.data.settings.copy()
       ..fontScale = 1.2
-      ..themeMode = 'dark');
+      ..themeMode = 'dark'
+      ..paletteId = 'violet');
     s.data.usage.add(UsageRecord(
       id: 'u-1',
       task: AiTask.chat,
@@ -289,10 +295,55 @@ void main() {
     expect(s.apiKeyOf(cfg.id), 'sk-plain-key-123');
     expect(s.data.settings.fontScale, 1.2);
     expect(s.data.settings.themeMode, 'dark');
+    expect(s.data.settings.paletteId, 'violet');
+    expect(s.data.projects.first.chatModelKey, '${cfg.id}::deepseek-chat');
+    expect(s.data.projects.first.chatDeepThink, isTrue);
     expect(s.data.models.any((m) => m.id == 'my-model'), isTrue);
     expect(s.data.skills.any((x) => x.name == '我的技能'), isTrue);
     expect(s.data.styleProfiles.any((x) => x.name == '我的风格'), isTrue);
     expect(s.data.usage.any((u) => u.id == 'u-1'), isTrue);
     expect(s.data.routes.length, AiTask.values.length);
+  });
+  test('AI 对话选项、勾选块范围与流式消息字段', () async {
+    final s = await _state();
+    final p = s.createProject(title: 'AI 选项测试');
+    final ch = p.chapters.first;
+    final b1 = s.addBlock(p.id, ch.id, text: '第一块。');
+    final b2 = s.addBlock(p.id, ch.id, text: '第二块。');
+    final b3 = s.addBlock(p.id, ch.id, text: '锁定块。');
+    s.toggleBlockLock(p.id, b3.id);
+    expect(
+      s.suggestTargets(p.id, scope: 'selected', blockIds: [b1.id, b3.id, 'nope'])
+          .map((b) => b.id),
+      [b1.id],
+    );
+    expect(s.suggestTargets(p.id, scope: 'selected', blockIds: []), isEmpty);
+    expect(
+      s.suggestTargets(p.id, scope: 'selected', blockIds: [b1.id, b2.id]).length,
+      2,
+    );
+    s.setChatOptions(p.id, modelKey: 'prov::model-x', deepThink: true);
+    expect(p.chatModelKey, 'prov::model-x');
+    expect(p.chatDeepThink, isTrue);
+    expect(s.chatDraft(p.id), isNull);
+    p.chatHistory.add(ChatMessage(
+      id: 'm1',
+      role: 'ai',
+      content: '回复',
+      reasoning: '思考过程',
+      modelId: 'm',
+      tokens: 12,
+      costUsd: 0.001,
+      deepThink: true,
+      selectedBlockIds: [b1.id],
+    ));
+    final copy = Project.fromJson(p.toJson());
+    expect(copy.chatModelKey, 'prov::model-x');
+    expect(copy.chatDeepThink, isTrue);
+    expect(copy.chatHistory.last.reasoning, '思考过程');
+    expect(copy.chatHistory.last.modelId, 'm');
+    expect(copy.chatHistory.last.tokens, 12);
+    expect(copy.chatHistory.last.selectedBlockIds, [b1.id]);
+    expect(copy.chatHistory.last.deepThink, isTrue);
   });
 }

@@ -107,6 +107,10 @@ class AppState extends ChangeNotifier {
 
   final Map<String, ConnResult> connResults = {};
 
+  /// 正在流式接收的 AI 对话草稿（按项目），完成后写入 chatHistory。
+  final Map<String, ChatMessage> _chatDrafts = {};
+  ChatMessage? chatDraft(String projectId) => _chatDrafts[projectId];
+
   /// 最近一次拉取新增的模型（供模型管理页「只看新模型」筛选）。
   final Map<String, Set<String>> newModelKeysByProvider = {};
 
@@ -151,6 +155,14 @@ class AppState extends ChangeNotifier {
     final defaults = defaultTaskRoutes();
     for (final d in defaults) {
       if (!data.routes.any((r) => r.task == d.task)) data.routes.add(d);
+    }
+    // v1.2：全体任务默认开启流式输出（一次性迁移，之后可在任务路由里逐项关闭）。
+    if (!data.settings.streamingMigrated) {
+      for (final r in data.routes) {
+        r.stream = true;
+      }
+      data.settings.streamingMigrated = true;
+      _dirty = true;
     }
   }
 
@@ -2469,6 +2481,7 @@ class AppState extends ChangeNotifier {
     required String scope,
     String? blockId,
     String? chapterId,
+    List<String>? blockIds,
   }) {
     final p = projectById(projectId);
     if (p == null) return const [];
@@ -2481,6 +2494,9 @@ class AppState extends ChangeNotifier {
       case 'block':
         final b = blockId == null ? null : p.blockById(blockId);
         return (b != null && editable(b)) ? [b] : const [];
+      case 'selected':
+        final ids = (blockIds ?? p.contextScope.blockIds).toSet();
+        return p.sortedBlocks().where((b) => ids.contains(b.id) && editable(b)).toList();
       case 'chapter':
         var cid = chapterId ?? p.contextScope.chapterId;
         if (cid.isEmpty && p.chapters.isNotEmpty) cid = p.chapters.first.id;
@@ -2498,6 +2514,9 @@ class AppState extends ChangeNotifier {
     required String scope,
     String? blockId,
     String? chapterId,
+    List<String>? blockIds,
+    String? modelKeyOverride,
+    bool? deepThink,
   }) async {
     final p0 = projectById(projectId);
     if (p0 == null) return;
@@ -2507,16 +2526,25 @@ class AppState extends ChangeNotifier {
       return;
     }
     final targets = suggestTargets(projectId,
-        scope: scope, blockId: blockId, chapterId: chapterId);
+        scope: scope,
+        blockId: blockId,
+        chapterId: chapterId,
+        blockIds: blockIds);
     if (targets.isEmpty) {
       toast(scope == 'block'
           ? '这个块已锁定或为空，无法修改'
-          : '这个范围里没有可修改的块（锁定块、空块与表格/图片块会跳过）');
+          : (scope == 'selected'
+              ? '先勾选至少一个可修改的块（锁定块、空块会跳过）'
+              : '这个范围里没有可修改的块（锁定块、空块与表格/图片块会跳过）'));
       return;
     }
     final scopeLabel = scope == 'block'
         ? '当前块'
-        : (scope == 'chapter' ? '当前章节' : '全文');
+        : (scope == 'selected'
+            ? '勾选块'
+            : (scope == 'chapter' ? '当前章节' : '全文'));
+    final useModelKey = modelKeyOverride ?? p0.chatModelKey;
+    final useDeepThink = deepThink ?? p0.chatDeepThink;
     await runTask<void>(
       task: AiTask.suggestRevise,
       title: '按建议修改（$scopeLabel · ${targets.length} 块）',
@@ -2540,6 +2568,8 @@ class AppState extends ChangeNotifier {
           targets: current,
           suggestion: text,
           context: buildContext(cur),
+          deepThink: useDeepThink,
+          modelKeyOverride: useModelKey.isEmpty ? null : useModelKey,
           cancel: cancel,
         );
         if (res.items.isEmpty) {
@@ -2589,12 +2619,26 @@ class AppState extends ChangeNotifier {
   // ------------------------------ AI 对话 ------------------------------
 
   /// 发送一条对话消息；用户消息立即入历史，AI 回复成功后再追加（失败可重试，不会重复）。
-  Future<void> sendChatMessage(String projectId, String text) async {
+  Future<void> sendChatMessage(
+    String projectId,
+    String text, {
+    List<String> selectedBlockIds = const [],
+    String? modelKeyOverride,
+    bool? deepThink,
+  }) async {
     final p0 = projectById(projectId);
     if (p0 == null) return;
     final t = text.trim();
     if (t.isEmpty) return;
-    p0.chatHistory.add(ChatMessage(id: newId('msg'), role: 'user', content: t));
+    final useModelKey = modelKeyOverride ?? p0.chatModelKey;
+    final useDeepThink = deepThink ?? p0.chatDeepThink;
+    p0.chatHistory.add(ChatMessage(
+      id: newId('msg'),
+      role: 'user',
+      content: t,
+      selectedBlockIds: List<String>.of(selectedBlockIds),
+      deepThink: useDeepThink,
+    ));
     p0.updatedAt = DateTime.now();
     _changed();
     await runTask<void>(
@@ -2604,22 +2648,71 @@ class AppState extends ChangeNotifier {
       work: (cancel) async {
         final cur = projectById(projectId);
         if (cur == null) return;
-        final res = await tasks.chatReply(
-          project: cur,
-          history: cur.chatHistory,
-          context: buildContext(cur),
-          cancel: cancel,
+        // 流式草稿：写时逐块显示，成功后再落到 chatHistory；失败/取消则丢弃，
+        // 重试不会重复（用户消息已在历史里）。
+        final draft = ChatMessage(
+          id: newId('msg'),
+          role: 'ai',
+          content: '',
+          deepThink: useDeepThink,
         );
-        if (res.text.trim().isEmpty) {
-          toast('AI 没有返回内容，可重试');
-          return;
+        _chatDrafts[projectId] = draft;
+        notifyListeners();
+        try {
+          final res = await tasks.chatReply(
+            project: cur,
+            history: cur.chatHistory,
+            context: buildContext(cur),
+            selectedBlockIds: selectedBlockIds,
+            deepThink: useDeepThink,
+            modelKeyOverride: useModelKey.isEmpty ? null : useModelKey,
+            onTextDelta: (delta) {
+              draft.content += delta;
+              notifyListeners();
+            },
+            onReasoningDelta: (delta) {
+              draft.reasoning += delta;
+              notifyListeners();
+            },
+            cancel: cancel,
+          );
+          _chatDrafts.remove(projectId);
+          if (res.text.trim().isEmpty) {
+            notifyListeners();
+            toast('AI 没有返回内容，可重试');
+            return;
+          }
+          cur.chatHistory.add(ChatMessage(
+            id: draft.id,
+            role: 'ai',
+            content: res.text.trim(),
+            reasoning: res.meta.reasoning.isNotEmpty
+                ? res.meta.reasoning
+                : draft.reasoning.trim(),
+            modelId: res.meta.modelId,
+            tokens: res.meta.totalTokens,
+            costUsd: res.meta.costUsd,
+            deepThink: useDeepThink,
+          ));
+          cur.updatedAt = DateTime.now();
+          _changed();
+        } catch (e) {
+          _chatDrafts.remove(projectId);
+          notifyListeners();
+          rethrow;
         }
-        cur.chatHistory.add(
-            ChatMessage(id: newId('msg'), role: 'ai', content: res.text.trim()));
-        cur.updatedAt = DateTime.now();
-        _changed();
       },
     );
+  }
+
+  /// 设置 AI 对话 / AI 优化的模型覆盖（'' 表示自动）与深度思考开关。
+  void setChatOptions(String projectId, {String? modelKey, bool? deepThink}) {
+    final p = projectById(projectId);
+    if (p == null) return;
+    if (modelKey != null) p.chatModelKey = modelKey;
+    if (deepThink != null) p.chatDeepThink = deepThink;
+    p.updatedAt = DateTime.now();
+    _changed();
   }
 
   void clearChat(String projectId) {
@@ -2840,6 +2933,9 @@ class AppState extends ChangeNotifier {
           annotationContext: annContext,
           styleHint: _styleHint(cur),
           extraContext: extraContext,
+          deepThink: useParams.deepThink,
+          modelKeyOverride:
+              useParams.modelKey.isEmpty ? null : useParams.modelKey,
           cancel: cancel,
         );
         final revised = draft.revisedText.trim();
@@ -2917,6 +3013,10 @@ class AppState extends ChangeNotifier {
             params: cur.skillParams.copy(),
             context: buildContext(cur, forBlockId: block.id),
             styleHint: _styleHint(cur),
+            deepThink: cur.skillParams.deepThink,
+            modelKeyOverride: cur.skillParams.modelKey.isEmpty
+                ? null
+                : cur.skillParams.modelKey,
             cancel: cancel,
           );
           final revised = draft.revisedText.trim();
@@ -3196,6 +3296,10 @@ class AppState extends ChangeNotifier {
             params: cur.skillParams.copy(),
             context: buildContext(cur, forBlockId: block.id),
             styleHint: _styleHint(cur),
+            deepThink: cur.skillParams.deepThink,
+            modelKeyOverride: cur.skillParams.modelKey.isEmpty
+                ? null
+                : cur.skillParams.modelKey,
             cancel: cancel,
           );
           final revised = draft.revisedText.trim();

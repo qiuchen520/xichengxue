@@ -79,7 +79,7 @@ void main() {
       expect(r.modelKey, isEmpty);
       expect(r.temperature, inInclusiveRange(0, 1.5));
       expect(r.maxTokens, greaterThan(0));
-      expect(r.stream, isFalse);
+      expect(r.stream, isTrue);
     }
   });
 

@@ -380,93 +380,82 @@ class _BodyTabState extends State<BodyTab> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 2, 12, 4),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                FilledButton.icon(
-                  onPressed: taskActive ? null : () => state.refineProject(widget.projectId),
-                  icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
-                  label: const Text('AI 精修未锁定块'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                    textStyle: const TextStyle(
-                        fontSize: 12.5, fontWeight: FontWeight.w600),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _pillBtn(
+                        context,
+                        icon: Icons.auto_fix_high_rounded,
+                        label: 'AI 精修',
+                        filled: true,
+                        onTap: taskActive
+                            ? null
+                            : () => state.refineProject(widget.projectId),
+                      ),
+                      const SizedBox(width: 6),
+                      _pillBtn(
+                        context,
+                        icon: Icons.auto_awesome_outlined,
+                        label: 'AI 优化',
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                AiStudioScreen(projectId: widget.projectId),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _pillBtn(
+                        context,
+                        icon: Icons.widgets_outlined,
+                        label: '工具',
+                        badge: (pending.length +
+                                    annOpen +
+                                    p.planItems.where((i) => !i.done).length) ==
+                                0
+                            ? null
+                            : '${pending.length + annOpen + p.planItems.where((i) => !i.done).length}',
+                        onTap: () => showToolsSheet(
+                          context,
+                          widget.projectId,
+                          onOpen: (key) => _openPanel(state, key),
+                          onJump: _jumpTo,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _pillBtn(
+                        context,
+                        icon: _multi
+                            ? Icons.close_rounded
+                            : Icons.checklist_rounded,
+                        label: _multi ? '退出多选' : '多选',
+                        onTap: () => setState(() {
+                          _multi = !_multi;
+                          if (!_multi) _selected.clear();
+                        }),
+                      ),
+                      if (_multi) ...[
+                        const SizedBox(width: 6),
+                        _pillBtn(
+                          context,
+                          icon: Icons.delete_outline_rounded,
+                          label: '删除所选 (${_selected.length})',
+                          danger: true,
+                          onTap: _selected.isEmpty
+                              ? null
+                              : () => _proposeDeleteSelected(state),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                const SizedBox(width: 6),
-                OutlinedButton.icon(
-                  onPressed: () => showAiSuggestSheet(
-                    context,
-                    widget.projectId,
-                    chapterId: chapterId,
-                  ),
-                  icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
-                  label: const Text('向 AI 提建议'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    textStyle: const TextStyle(
-                        fontSize: 12.5, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                OutlinedButton.icon(
-                  onPressed: pending.isEmpty
-                      ? null
-                      : () => Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => ProposalReviewScreen(
-                              projectId: widget.projectId,
-                              proposalId: pending.first.id,
-                            ),
-                          )),
-                  icon: const Icon(Icons.rate_review_outlined, size: 16),
-                  label: Text('审阅提案 (${pending.length})'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    textStyle: const TextStyle(
-                        fontSize: 12.5, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                OutlinedButton.icon(
-                  onPressed: () => setState(() {
-                    _multi = !_multi;
-                    if (!_multi) _selected.clear();
-                  }),
-                  icon: Icon(
-                    _multi ? Icons.close_rounded : Icons.checklist_rounded,
-                    size: 16,
-                  ),
-                  label: Text(_multi ? '退出多选' : '多选'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    textStyle: const TextStyle(fontSize: 12.5),
-                  ),
-                ),
-                if (_multi) ...[
-                  const SizedBox(width: 6),
-                  OutlinedButton.icon(
-                    onPressed: _selected.isEmpty
-                        ? null
-                        : () => _proposeDeleteSelected(state),
-                    icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                    label: Text('删除所选 (${_selected.length})'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: pal.bad,
-                      side: BorderSide(color: pal.bad.withValues(alpha: .4)),
-                      minimumSize: const Size(0, 34),
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      textStyle: const TextStyle(fontSize: 12.5),
-                    ),
-                  ),
-                ],
-              ],
-            ),
+              ),
+            ],
           ),
         ),
         Expanded(
@@ -528,9 +517,28 @@ class _BodyTabState extends State<BodyTab> {
                                         color: pal.accentDeep),
                                   ),
                                 ),
-                                Text('逐条接受/拒绝，不会自动覆盖',
-                                    style: TextStyle(
-                                        fontSize: 10.5, color: pal.accentDeep)),
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(0, 26),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6),
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    textStyle: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600),
+                                  ),
+                                  onPressed: () =>
+                                      Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => ProposalReviewScreen(
+                                        projectId: widget.projectId,
+                                        proposalId: pending.first.id,
+                                      ),
+                                    ),
+                                  ),
+                                  child: const Text('逐个审阅 →'),
+                                ),
                               ],
                             ),
                             if (pending.map((x) => x.kind).toSet().length > 1) ...[
@@ -585,37 +593,68 @@ class _BodyTabState extends State<BodyTab> {
             ],
           ),
         ),
-        Container(
-          height: 44,
-          decoration: BoxDecoration(
-            color: pal.card,
-            border: Border(top: BorderSide(color: pal.line)),
-          ),
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            children: [
-              _panelChip(state, 'ann', Icons.chat_bubble_outline_rounded, '批注',
-                  annOpen > 0 ? '$annOpen' : null),
-              _panelChip(state, 'plan', Icons.task_alt_rounded, '计划',
-                  p.planItems.where((i) => !i.done).isNotEmpty
-                      ? '${p.planItems.where((i) => !i.done).length}'
-                      : null),
-              _panelChip(state, 'snap', Icons.history_rounded, '版本',
-                  '${p.snapshots.length}'),
-              _panelChip(state, 'mem', Icons.psychology_alt_outlined, '记忆',
-                  '${p.memories.length}'),
-              _panelChip(state, 'mat', Icons.collections_bookmark_outlined, '素材',
-                  '${p.materials.length}'),
-              _panelChip(state, 'ins', Icons.lightbulb_outline_rounded, '灵感',
-                  null),
-              _panelChip(state, 'char', Icons.people_outline_rounded, '人物', null),
-              _panelChip(state, 'time', Icons.timeline_rounded, '时间线', null),
-              _panelChip(state, 'map', Icons.map_outlined, '变更地图', null),
-            ],
-          ),
-        ),
       ],
+    );
+  }
+
+  Widget _pillBtn(
+    BuildContext context, {
+    required IconData icon,
+    required String label,
+    VoidCallback? onTap,
+    bool filled = false,
+    bool danger = false,
+    String? badge,
+  }) {
+    final pal = context.pal;
+    final bg = filled
+        ? pal.accent
+        : (danger ? pal.bad.withValues(alpha: .08) : pal.card);
+    final fg = filled ? Colors.white : (danger ? pal.bad : pal.text);
+    final border = filled
+        ? pal.accent
+        : (danger ? pal.bad.withValues(alpha: .35) : pal.line);
+    final disabled = onTap == null;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        decoration: BoxDecoration(
+          color: disabled ? bg.withValues(alpha: .45) : bg,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: fg),
+            const SizedBox(width: 4),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w600, color: fg)),
+            if (badge != null) ...[
+              const SizedBox(width: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: filled
+                      ? Colors.white.withValues(alpha: .25)
+                      : pal.accentSoft,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  badge,
+                  style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: filled ? Colors.white : pal.accentDeep),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -699,74 +738,32 @@ class _BodyTabState extends State<BodyTab> {
     );
   }
 
-  Widget _panelChip(AppState state, String key, IconData icon, String label,
-      String? badge) {
-    final pal = context.pal;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: () => _openPanel(state, key),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: pal.bg,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: pal.line),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: pal.ink),
-              const SizedBox(width: 4),
-              Text(label,
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: pal.text,
-                      fontWeight: FontWeight.w600)),
-              if (badge != null) ...[
-                const SizedBox(width: 4),
-                Text(badge,
-                    style: TextStyle(
-                        fontSize: 10.5,
-                        color: pal.accentDeep,
-                        fontWeight: FontWeight.w700)),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _insertPoint(
       AppState state, Project p, String chapterId, String? afterBlockId) {
     final pal = context.pal;
     return SizedBox(
-      height: 26,
+      height: 22,
       child: Row(
         children: [
           const SizedBox(width: 2),
-          Expanded(child: Divider(color: pal.line, height: 1)),
-          InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: () => _addBlock(state, p, chapterId, afterBlockId: afterBlockId),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.add_rounded, size: 14, color: pal.accentDeep),
-                  Text('插入块',
-                      style: TextStyle(
-                          fontSize: 10.5,
-                          color: pal.accentDeep,
-                          fontWeight: FontWeight.w600)),
-                ],
+          Expanded(
+              child: Divider(
+                  color: pal.line.withValues(alpha: .65), height: 1)),
+          Tooltip(
+            message: '在此插入块',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () =>
+                  _addBlock(state, p, chapterId, afterBlockId: afterBlockId),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                child: Icon(Icons.add_rounded, size: 15, color: pal.muted),
               ),
             ),
           ),
-          Expanded(child: Divider(color: pal.line, height: 1)),
+          Expanded(
+              child: Divider(
+                  color: pal.line.withValues(alpha: .65), height: 1)),
           const SizedBox(width: 2),
         ],
       ),
@@ -969,11 +966,13 @@ class _BodyTabState extends State<BodyTab> {
                           );
                           break;
                         case 'suggest':
-                          await showAiSuggestSheet(
-                            context,
-                            widget.projectId,
-                            chapterId: b.chapterId,
-                            initialBlockId: b.id,
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => AiStudioScreen(
+                                projectId: widget.projectId,
+                                initialSelectedBlockIds: [b.id],
+                              ),
+                            ),
                           );
                           break;
                         case 'split':
@@ -1020,7 +1019,7 @@ class _BodyTabState extends State<BodyTab> {
                     },
                     itemBuilder: (ctx) => [
                       const PopupMenuItem(value: 'edit', child: Text('编辑')),
-                      const PopupMenuItem(value: 'suggest', child: Text('提建议修改此块')),
+                      const PopupMenuItem(value: 'suggest', child: Text('AI 优化此块')),
                       const PopupMenuItem(value: 'ann', child: Text('加批注')),
                       const PopupMenuItem(value: 'split', child: Text('拆分')),
                       const PopupMenuItem(value: 'merge', child: Text('与下一块合并')),

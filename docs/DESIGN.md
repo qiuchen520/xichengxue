@@ -166,6 +166,15 @@ XichengxueApp (MaterialApp + ChangeNotifierProvider<AppState> + 主题/缩放)
 - 响应式：`PageFrame`（限宽居中）、`showAppSheet` 限宽 640、首页 `NavigationRail` + 双列文档、编辑器页签限宽、各管理页限宽。
 - 完整备份：`buildFullBackupZip` 写入 `full: true` 与 `apiKeys`（明文）；`AppState.exportFullBackupZip` / `importBackupBytes` 识别完整备份后覆盖还原全部数据与 Key（旧版 v1 备份仍按项目合并）。
 
+## 10.2 v1.2 增量：AI 优化工作台 / 流式输出 / 深度思考 / 换配色
+
+- `AiStudioScreen`（原 `ai_chat_screen.dart` 重写）：宽屏（≥900）左右分栏 = 作文勾选 + AI 面板；窄屏 = 可折叠作文区 + AI 面板。`_selected` 勾选块随消息传入 `sendChatMessage(selectedBlockIds:)`；`_scope ∈ {selected, chapter, full}`；`_applySuggestion` 调用 `suggestReviseAction(scope, blockIds, chapterId)`；模型 / 深度思考存 `Project.chatModelKey/chatDeepThink`。
+- `AiClient`：`chat` 新增 `deepThink`、`onTextDelta`、`onReasoningDelta`；四协议全部流式（OpenAI SSE、Anthropic SSE 事件、Gemini `:streamGenerateContent?alt=sse`、Ollama NDJSON）；捕获 reasoning（reasoning_content / Anthropic thinking_delta / Gemini thought parts / Ollama thinking）；`deepThink` 自动优先推理模型，o 系列/gpt-5 加 `reasoning_effort: high`，OpenRouter 加 `reasoning: {effort: high}`。默认路由 `stream: true`，旧数据由 `AppSettings.streamingMigrated` 迁移一次。
+- `AppState.sendChatMessage`：流式草稿 `_chatDrafts`，逐块更新 UI，成功后落 `chatHistory`（含 reasoning/modelId/tokens/cost），失败取消丢弃草稿；`setChatOptions`。
+- `AiTasks.chatReply` 支持勾选块上下文、deepThink、模型覆盖、流式回调；`suggestRevisions` 支持 deepThink / 模型覆盖。
+- 配色：`theme.dart` 新增 `PaletteSpec`、`palettePresets`（6 套）、`buildPalette()`，`AppSettings.paletteId`；`showPaletteSheet` 在首页与设置可用。
+- 正文页移除底部 9 个胶囊；`showToolsSheet` 网格面板；正文工具条改为 `_pillBtn`（AI 精修 / AI 优化 / 工具 / 多选）。
+
 ## 11. 给代码生成 AI 的第二轮提示词（按模块迭代用）
 
 ```text

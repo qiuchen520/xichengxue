@@ -67,6 +67,9 @@ class AiResult {
   final int attempts;
   final AiTask task;
 
+  /// 服务商返回的思考过程（reasoning_content / thinking / thought parts），没有则为空。
+  final String reasoning;
+
   const AiResult({
     required this.text,
     required this.providerId,
@@ -79,6 +82,7 @@ class AiResult {
     required this.usedFallback,
     required this.attempts,
     required this.task,
+    this.reasoning = '',
   });
 
   int get totalTokens => promptTokens + completionTokens;
@@ -250,16 +254,20 @@ class _RawReply {
   final String text;
   final int promptTokens;
   final int completionTokens;
+  final String reasoning;
 
-  const _RawReply(this.text, this.promptTokens, this.completionTokens);
+  const _RawReply(this.text, this.promptTokens, this.completionTokens,
+      {this.reasoning = ''});
 }
 
 class _StreamOutcome {
   final String text;
   final int promptTokens;
   final int completionTokens;
+  final String reasoning;
 
-  const _StreamOutcome(this.text, this.promptTokens, this.completionTokens);
+  const _StreamOutcome(this.text, this.promptTokens, this.completionTokens,
+      {this.reasoning = ''});
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +315,8 @@ class AiClient {
     return k.trim().isNotEmpty;
   }
 
-  List<_Target> _resolveTargets(AiTask task, {String? modelKeyOverride}) {
+  List<_Target> _resolveTargets(AiTask task,
+      {String? modelKeyOverride, bool preferReasoning = false}) {
     final data = getData();
     final route = _routeFor(task);
     final targets = <_Target>[];
@@ -390,7 +399,17 @@ class AiClient {
       return s;
     }
 
+    bool isReasoningModel(ModelInfo m) =>
+        m.capabilities.contains('reasoning') ||
+        RegExp(r'reasoner|r1|o1|o3|o4|gpt-5|qwq|thinking')
+            .hasMatch(m.id.toLowerCase());
+
     auto.sort((a, b) {
+      if (preferReasoning) {
+        final r = (isReasoningModel(b.model) ? 1 : 0)
+            .compareTo(isReasoningModel(a.model) ? 1 : 0);
+        if (r != 0) return r;
+      }
       final defA = a.provider.isDefault ? 1 : 0;
       final defB = b.provider.isDefault ? 1 : 0;
       if (preferStrong) {
@@ -425,6 +444,9 @@ class AiClient {
     double? temperature,
     int? maxTokens,
     bool json = false,
+    bool deepThink = false,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
     CancelToken? cancel,
     String? modelKeyOverride,
   }) async {
@@ -432,7 +454,8 @@ class AiClient {
       throw AiError(AiErrorKind.cancelled, '已取消');
     }
     final route = _routeFor(task);
-    final targets = _resolveTargets(task, modelKeyOverride: modelKeyOverride);
+    final targets = _resolveTargets(task,
+        modelKeyOverride: modelKeyOverride, preferReasoning: deepThink);
     if (targets.isEmpty) {
       final err = AiError(
         AiErrorKind.noProvider,
@@ -447,12 +470,17 @@ class AiClient {
       ));
       throw err;
     }
-    final sys = json && !system.contains('JSON') ? '$system$_jsonSuffix' : system;
+    var sys = json && !system.contains('JSON') ? '$system$_jsonSuffix' : system;
+    if (deepThink) {
+      sys = '$sys\n\n【深度思考模式】请先在内部深入分析、列出要点、权衡多个角度与写法，再给出最终结果；'
+          '最终输出仍需严格遵守上面的格式与长度要求，不要把思考过程当作最终答案输出。';
+    }
     AiError? lastError;
     for (var i = 0; i < targets.length; i++) {
       final target = targets[i];
       final sw = Stopwatch()..start();
       try {
+        final useStream = route.stream;
         final reply = await _callWithRetry(
           target,
           system: sys,
@@ -460,9 +488,17 @@ class AiClient {
           temperature: temperature ?? route.temperature,
           topP: route.topP,
           maxTokens: maxTokens ?? route.maxTokens,
-          stream: route.stream,
+          stream: useStream,
+          deepThink: deepThink,
+          onTextDelta: onTextDelta,
+          onReasoningDelta: onReasoningDelta,
           cancel: cancel,
         );
+        if (!useStream) {
+          // 非流式：一次性把结果作为“增量”交给调用方，保证界面一致。
+          if (reply.text.isNotEmpty) onTextDelta?.call(reply.text);
+          if (reply.reasoning.isNotEmpty) onReasoningDelta?.call(reply.reasoning);
+        }
         sw.stop();
         final cost = estimateCostUsd(
             target.model.id, reply.promptTokens, reply.completionTokens);
@@ -478,6 +514,7 @@ class AiClient {
           usedFallback: i > 0,
           attempts: 1,
           task: task,
+          reasoning: reply.reasoning,
         );
         onUsage(UsageRecord(
           id: newId('use'),
@@ -530,6 +567,7 @@ class AiClient {
     String projectId = '',
     double? temperature,
     int? maxTokens,
+    bool deepThink = false,
     CancelToken? cancel,
   }) async {
     dynamic data;
@@ -547,6 +585,7 @@ class AiClient {
         temperature: temperature,
         maxTokens: maxTokens,
         json: true,
+        deepThink: deepThink,
         cancel: cancel,
       );
       total = total == null ? res : _sumResults(total, res);
@@ -581,6 +620,7 @@ class AiClient {
         usedFallback: a.usedFallback || b.usedFallback,
         attempts: a.attempts + b.attempts,
         task: b.task,
+        reasoning: b.reasoning,
       );
 
   Future<_RawReply> _callWithRetry(
@@ -591,6 +631,9 @@ class AiClient {
     required double topP,
     required int maxTokens,
     required bool stream,
+    bool deepThink = false,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
     required CancelToken? cancel,
     int additionalRetries = 0,
   }) async {
@@ -610,6 +653,9 @@ class AiClient {
           topP: topP,
           maxTokens: maxTokens,
           stream: stream,
+          deepThink: deepThink,
+          onTextDelta: onTextDelta,
+          onReasoningDelta: onReasoningDelta,
           cancel: cancel,
         ).timeout(Duration(seconds: provider.timeoutSec <= 0 ? 90 : provider.timeoutSec));
         if (raw.text.trim().isEmpty) {
@@ -727,6 +773,9 @@ class AiClient {
     required double topP,
     required int maxTokens,
     required bool stream,
+    bool deepThink = false,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
     required CancelToken? cancel,
   }) async {
     final cfg = target.provider;
@@ -742,17 +791,21 @@ class AiClient {
     try {
       switch (cfg.protocol) {
         case 'anthropic':
-          return await _requestAnthropic(
-              client, cfg, model, system, user, temperature, topP, maxTokens);
+          return await _requestAnthropic(client, cfg, model, system, user,
+              temperature, topP, maxTokens, stream, cancel, onTextDelta,
+              onReasoningDelta);
         case 'gemini':
-          return await _requestGemini(
-              client, cfg, model, system, user, temperature, topP, maxTokens);
+          return await _requestGemini(client, cfg, model, system, user,
+              temperature, topP, maxTokens, stream, cancel, onTextDelta,
+              onReasoningDelta);
         case 'ollama':
           return await _requestOllama(client, cfg, model, system, user,
-              temperature, topP, maxTokens, stream, cancel);
+              temperature, topP, maxTokens, stream, cancel, onTextDelta,
+              onReasoningDelta);
         default:
           return await _requestOpenAi(client, cfg, model, system, user,
-              temperature, topP, maxTokens, stream, cancel);
+              temperature, topP, maxTokens, stream, deepThink, cancel,
+              onTextDelta, onReasoningDelta);
       }
     } finally {
       if (cancel != null) cancel.removeListener(closeClient);
@@ -773,7 +826,10 @@ class AiClient {
     double topP,
     int maxTokens,
     bool stream,
+    bool deepThink,
     CancelToken? cancel,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
   ) async {
     final url =
         '${_openaiBase(cfg.baseUrl)}/chat/completions';
@@ -789,6 +845,15 @@ class AiClient {
       'max_tokens': maxTokens,
       'stream': stream,
     };
+    if (deepThink) {
+      final id = model.toLowerCase();
+      if (RegExp(r'^(o1|o3|o4|gpt-5)').hasMatch(id)) {
+        body['reasoning_effort'] = 'high';
+      }
+      if (cfg.presetId == 'openrouter') {
+        body['reasoning'] = {'effort': 'high'};
+      }
+    }
     if (!stream) {
       final resp = await client.post(Uri.parse(url),
           headers: headers, body: jsonEncode(body));
@@ -796,10 +861,12 @@ class AiClient {
       if (resp.statusCode >= 400) throw _httpError(resp.statusCode, text);
       final map = _decodeJsonMap(text);
       var out = '';
+      var reasoning = '';
       final choices = map['choices'];
       if (choices is List && choices.isNotEmpty) {
         final msg = jMap(jMap(choices[0])['message']);
         out = _contentText(msg['content']);
+        reasoning = _reasoningText(msg);
       }
       final usage = jMap(map['usage']);
       final pt = jInt(usage['prompt_tokens']);
@@ -808,6 +875,7 @@ class AiClient {
         out,
         pt > 0 ? pt : estimateTokens(system + user),
         ct > 0 ? ct : estimateTokens(out),
+        reasoning: reasoning,
       );
     }
 
@@ -819,6 +887,7 @@ class AiClient {
       throw _httpError(resp.statusCode, await _readBody(resp));
     }
     final buf = StringBuffer();
+    final rbuf = StringBuffer();
     var pt = 0;
     var ct = 0;
     await for (final line in resp.stream
@@ -838,9 +907,21 @@ class AiClient {
           final delta = jMap(jMap(choices[0])['delta']);
           final piece = delta['content'];
           if (piece is String) {
-            buf.write(piece);
+            if (piece.isNotEmpty) {
+              buf.write(piece);
+              onTextDelta?.call(piece);
+            }
           } else if (piece is List) {
-            buf.write(_contentText(piece));
+            final t = _contentText(piece);
+            if (t.isNotEmpty) {
+              buf.write(t);
+              onTextDelta?.call(t);
+            }
+          }
+          final rp = delta['reasoning_content'] ?? delta['reasoning'];
+          if (rp is String && rp.isNotEmpty) {
+            rbuf.write(rp);
+            onReasoningDelta?.call(rp);
           }
         }
         final usage = jMap(map['usage']);
@@ -859,6 +940,7 @@ class AiClient {
       out,
       pt > 0 ? pt : estimateTokens(system + user),
       ct > 0 ? ct : estimateTokens(out),
+      reasoning: rbuf.toString().trim(),
     );
   }
 
@@ -871,6 +953,10 @@ class AiClient {
     double temperature,
     double topP,
     int maxTokens,
+    bool stream,
+    CancelToken? cancel,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
   ) async {
     final url = '${_anthropicBase(cfg.baseUrl)}/messages';
     final body = <String, dynamic>{
@@ -883,29 +969,101 @@ class AiClient {
       'temperature': temperature,
       'top_p': topP,
     };
-    final resp = await client.post(Uri.parse(url),
-        headers: _headers(cfg), body: jsonEncode(body));
-    final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
-    if (resp.statusCode >= 400) throw _httpError(resp.statusCode, text);
-    final map = _decodeJsonMap(text);
-    final content = map['content'];
-    final buf = StringBuffer();
-    if (content is List) {
-      for (final c in content) {
-        final m = jMap(c);
-        if (jStr(m['type'], 'text') == 'text' || m['text'] != null) {
-          buf.write(jStr(m['text']));
+    if (!stream) {
+      final resp = await client.post(Uri.parse(url),
+          headers: _headers(cfg), body: jsonEncode(body));
+      final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      if (resp.statusCode >= 400) throw _httpError(resp.statusCode, text);
+      final map = _decodeJsonMap(text);
+      final content = map['content'];
+      final buf = StringBuffer();
+      final rbuf = StringBuffer();
+      if (content is List) {
+        for (final c in content) {
+          final m = jMap(c);
+          if (jStr(m['type']) == 'thinking') {
+            rbuf.write(jStr(m['thinking'], jStr(m['text'])));
+          } else if (jStr(m['type'], 'text') == 'text' || m['text'] != null) {
+            buf.write(jStr(m['text']));
+          }
         }
+      }
+      final out = buf.toString();
+      final usage = jMap(map['usage']);
+      final pt = jInt(usage['input_tokens']);
+      final ct = jInt(usage['output_tokens']);
+      return _RawReply(
+        out,
+        pt > 0 ? pt : estimateTokens(system + user),
+        ct > 0 ? ct : estimateTokens(out),
+        reasoning: rbuf.toString().trim(),
+      );
+    }
+    body['stream'] = true;
+    final req = http.Request('POST', Uri.parse(url))
+      ..headers.addAll(_headers(cfg))
+      ..body = jsonEncode(body);
+    final resp = await client.send(req);
+    if (resp.statusCode >= 400) {
+      throw _httpError(resp.statusCode, await _readBody(resp));
+    }
+    final buf = StringBuffer();
+    final rbuf = StringBuffer();
+    var pt = 0;
+    var ct = 0;
+    await for (final line in resp.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())) {
+      if (cancel?.isCancelled ?? false) {
+        throw AiError(AiErrorKind.cancelled, '已取消');
+      }
+      final s = line.trim();
+      if (!s.startsWith('data:')) continue;
+      final payload = s.substring(5).trim();
+      if (payload.isEmpty) continue;
+      try {
+        final map = jMap(jsonDecode(payload));
+        final type = jStr(map['type']);
+        if (type == 'message_start') {
+          final usage = jMap(jMap(map['message'])['usage']);
+          final p = jInt(usage['input_tokens']);
+          if (p > 0) pt = p;
+        } else if (type == 'content_block_delta') {
+          final delta = jMap(map['delta']);
+          final dtype = jStr(delta['type']);
+          if (dtype == 'text_delta') {
+            final piece = jStr(delta['text']);
+            if (piece.isNotEmpty) {
+              buf.write(piece);
+              onTextDelta?.call(piece);
+            }
+          } else if (dtype == 'thinking_delta') {
+            final piece = jStr(delta['thinking']);
+            if (piece.isNotEmpty) {
+              rbuf.write(piece);
+              onReasoningDelta?.call(piece);
+            }
+          }
+        } else if (type == 'message_delta') {
+          final usage = jMap(map['usage']);
+          final c = jInt(usage['output_tokens']);
+          if (c > 0) ct = c;
+        } else if (type == 'error') {
+          throw AiError(
+              AiErrorKind.server,
+              jStr(jMap(map['error'])['message'],
+                  jStr(map['message'])));
+        }
+      } catch (e) {
+        if (e is AiError) rethrow;
       }
     }
     final out = buf.toString();
-    final usage = jMap(map['usage']);
-    final pt = jInt(usage['input_tokens']);
-    final ct = jInt(usage['output_tokens']);
     return _RawReply(
       out,
       pt > 0 ? pt : estimateTokens(system + user),
       ct > 0 ? ct : estimateTokens(out),
+      reasoning: rbuf.toString().trim(),
     );
   }
 
@@ -918,10 +1076,13 @@ class AiClient {
     double temperature,
     double topP,
     int maxTokens,
+    bool stream,
+    CancelToken? cancel,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
   ) async {
     final mid = _stripModelsPrefix(model);
-    final url =
-        '${_geminiBase(cfg.baseUrl)}/models/${Uri.encodeComponent(mid)}:generateContent';
+    final base = _geminiBase(cfg.baseUrl);
     final body = <String, dynamic>{
       'systemInstruction': {
         'parts': [
@@ -942,31 +1103,105 @@ class AiClient {
         'maxOutputTokens': maxTokens,
       },
     };
-    final resp = await client.post(Uri.parse(url),
-        headers: _headers(cfg), body: jsonEncode(body));
-    final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
-    if (resp.statusCode >= 400) throw _httpError(resp.statusCode, text);
-    final map = _decodeJsonMap(text);
-    final buf = StringBuffer();
-    final candidates = map['candidates'];
-    if (candidates is List && candidates.isNotEmpty) {
-      final content = jMap(jMap(candidates[0])['content']);
-      final parts = content['parts'];
-      if (parts is List) {
-        for (final p in parts) {
-          final m = jMap(p);
-          if (m['text'] != null) buf.write(jStr(m['text']));
+    if (!stream) {
+      final url = '$base/models/${Uri.encodeComponent(mid)}:generateContent';
+      final resp = await client.post(Uri.parse(url),
+          headers: _headers(cfg), body: jsonEncode(body));
+      final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      if (resp.statusCode >= 400) throw _httpError(resp.statusCode, text);
+      final map = _decodeJsonMap(text);
+      final buf = StringBuffer();
+      final rbuf = StringBuffer();
+      final candidates = map['candidates'];
+      if (candidates is List && candidates.isNotEmpty) {
+        final content = jMap(jMap(candidates[0])['content']);
+        final parts = content['parts'];
+        if (parts is List) {
+          for (final p in parts) {
+            final m = jMap(p);
+            if (m['text'] != null) {
+              if (m['thought'] == true) {
+                rbuf.write(jStr(m['text']));
+              } else {
+                buf.write(jStr(m['text']));
+              }
+            }
+          }
         }
+      }
+      final out = buf.toString();
+      final usage = jMap(map['usageMetadata']);
+      final pt = jInt(usage['promptTokenCount']);
+      final ct = jInt(usage['candidatesTokenCount']);
+      return _RawReply(
+        out,
+        pt > 0 ? pt : estimateTokens(system + user),
+        ct > 0 ? ct : estimateTokens(out),
+        reasoning: rbuf.toString().trim(),
+      );
+    }
+    final url =
+        '$base/models/${Uri.encodeComponent(mid)}:streamGenerateContent?alt=sse';
+    final req = http.Request('POST', Uri.parse(url))
+      ..headers.addAll(_headers(cfg))
+      ..body = jsonEncode(body);
+    final resp = await client.send(req);
+    if (resp.statusCode >= 400) {
+      throw _httpError(resp.statusCode, await _readBody(resp));
+    }
+    final buf = StringBuffer();
+    final rbuf = StringBuffer();
+    var pt = 0;
+    var ct = 0;
+    await for (final line in resp.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())) {
+      if (cancel?.isCancelled ?? false) {
+        throw AiError(AiErrorKind.cancelled, '已取消');
+      }
+      final s = line.trim();
+      if (!s.startsWith('data:')) continue;
+      final payload = s.substring(5).trim();
+      if (payload.isEmpty) continue;
+      try {
+        final map = jMap(jsonDecode(payload));
+        final candidates = map['candidates'];
+        if (candidates is List && candidates.isNotEmpty) {
+          final content = jMap(jMap(candidates[0])['content']);
+          final parts = content['parts'];
+          if (parts is List) {
+            for (final p in parts) {
+              final m = jMap(p);
+              if (m['text'] == null) continue;
+              final piece = jStr(m['text']);
+              if (piece.isEmpty) continue;
+              if (m['thought'] == true) {
+                rbuf.write(piece);
+                onReasoningDelta?.call(piece);
+              } else {
+                buf.write(piece);
+                onTextDelta?.call(piece);
+              }
+            }
+          }
+        }
+        final usage = jMap(map['usageMetadata']);
+        if (usage.isNotEmpty) {
+          final p = jInt(usage['promptTokenCount']);
+          final c = jInt(usage['candidatesTokenCount']);
+          if (p > 0) pt = p;
+          if (c > 0) ct = c;
+        }
+      } catch (e) {
+        if (e is AiError) rethrow;
       }
     }
     final out = buf.toString();
-    final usage = jMap(map['usageMetadata']);
-    final pt = jInt(usage['promptTokenCount']);
-    final ct = jInt(usage['candidatesTokenCount']);
     return _RawReply(
       out,
       pt > 0 ? pt : estimateTokens(system + user),
       ct > 0 ? ct : estimateTokens(out),
+      reasoning: rbuf.toString().trim(),
     );
   }
 
@@ -981,6 +1216,8 @@ class AiClient {
     int maxTokens,
     bool stream,
     CancelToken? cancel,
+    void Function(String delta)? onTextDelta,
+    void Function(String delta)? onReasoningDelta,
   ) async {
     final url = '${_ollamaBase(cfg.baseUrl)}/api/chat';
     final body = <String, dynamic>{
@@ -1002,13 +1239,15 @@ class AiClient {
       final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
       if (resp.statusCode >= 400) throw _httpError(resp.statusCode, text);
       final map = _decodeJsonMap(text);
-      final out = _contentText(jMap(map['message'])['content']);
+      final msg = jMap(map['message']);
+      final out = _contentText(msg['content']);
       final pt = jInt(map['prompt_eval_count']);
       final ct = jInt(map['eval_count']);
       return _RawReply(
         out,
         pt > 0 ? pt : estimateTokens(system + user),
         ct > 0 ? ct : estimateTokens(out),
+        reasoning: jStr(msg['thinking']).trim(),
       );
     }
     final req = http.Request('POST', Uri.parse(url))
@@ -1018,7 +1257,8 @@ class AiClient {
     if (resp.statusCode >= 400) {
       throw _httpError(resp.statusCode, await _readBody(resp));
     }
-    final outcome = await _readOllamaStream(resp, cancel);
+    final outcome = await _readOllamaStream(
+        resp, cancel, onTextDelta, onReasoningDelta);
     return _RawReply(
       outcome.text,
       outcome.promptTokens > 0
@@ -1027,12 +1267,17 @@ class AiClient {
       outcome.completionTokens > 0
           ? outcome.completionTokens
           : estimateTokens(outcome.text),
+      reasoning: outcome.reasoning,
     );
   }
 
   Future<_StreamOutcome> _readOllamaStream(
-      http.StreamedResponse resp, CancelToken? cancel) async {
+      http.StreamedResponse resp,
+      CancelToken? cancel,
+      void Function(String delta)? onTextDelta,
+      void Function(String delta)? onReasoningDelta) async {
     final buf = StringBuffer();
+    final rbuf = StringBuffer();
     var pt = 0;
     var ct = 0;
     await for (final line in resp.stream
@@ -1048,7 +1293,17 @@ class AiClient {
         if (map['error'] != null) {
           throw AiError(AiErrorKind.server, jStr(map['error']));
         }
-        buf.write(_contentText(jMap(map['message'])['content']));
+        final msg = jMap(map['message']);
+        final piece = _contentText(msg['content']);
+        if (piece.isNotEmpty) {
+          buf.write(piece);
+          onTextDelta?.call(piece);
+        }
+        final th = msg['thinking'];
+        if (th is String && th.isNotEmpty) {
+          rbuf.write(th);
+          onReasoningDelta?.call(th);
+        }
         final p = jInt(map['prompt_eval_count']);
         final c = jInt(map['eval_count']);
         if (p > 0) pt = p;
@@ -1057,7 +1312,8 @@ class AiClient {
         if (e is AiError) rethrow;
       }
     }
-    return _StreamOutcome(buf.toString(), pt, ct);
+    return _StreamOutcome(buf.toString(), pt, ct,
+        reasoning: rbuf.toString().trim());
   }
 
   Map<String, dynamic> _decodeJsonMap(String text) {
@@ -1066,6 +1322,17 @@ class AiClient {
       if (decoded is Map) return Map<String, dynamic>.from(decoded);
     } catch (_) {}
     throw AiError(AiErrorKind.invalidOutput, '接口返回了无法解析的响应');
+  }
+
+  String _reasoningText(Map<String, dynamic> msg) {
+    final r = msg['reasoning_content'] ?? msg['reasoning'] ?? msg['thinking'];
+    if (r is String) return r.trim();
+    if (r is Map) {
+      final t = r['content'] ?? r['text'] ?? r['summary'];
+      if (t is String) return t.trim();
+      if (t is List) return _contentText(t).trim();
+    }
+    return '';
   }
 
   String _contentText(dynamic c) {

@@ -59,7 +59,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('检查概览'), findsWidgets);
   });
-  testWidgets('平板宽度：侧边导航、双列文档、编辑器与 AI 对话入口正常渲染', (tester) async {
+  testWidgets('平板宽度：侧边导航、编辑器、AI 优化工作台与工具面板正常渲染', (tester) async {
     tester.view.physicalSize = const Size(2560, 1600);
     tester.view.devicePixelRatio = 2.0;
     addTearDown(tester.view.reset);
@@ -78,27 +78,58 @@ void main() {
     expect(find.text('继续写作'), findsOneWidget);
     expect(find.text('平板测试二'), findsWidgets);
 
-    // 进入编辑器（宽屏页签内容居中限宽）
+    // 进入编辑器
     await tester.tap(find.text('继续写作'));
     await tester.pumpAndSettle();
     expect(find.text('审题'), findsWidgets);
     expect(find.text('写作要求'), findsWidgets);
 
-    // 打开 AI 写作对话
-    await tester.tap(find.byTooltip('AI 写作对话'));
+    // 打开 AI 优化工作台（宽屏：左侧作文勾选 + 右侧 AI 对话）
+    await tester.tap(find.byTooltip('AI 优化'));
     await tester.pumpAndSettle();
-    expect(find.text('AI 写作对话'), findsWidgets);
-    expect(find.textContaining('和 AI 聊聊这篇作文'), findsOneWidget);
+    expect(find.text('AI 优化'), findsWidgets);
+    expect(find.text('作文'), findsOneWidget);
+    expect(find.text('深度思考'), findsOneWidget);
+    expect(find.text('自动选模型'), findsOneWidget);
+    expect(find.textContaining('勾选块 0'), findsWidgets);
+    expect(find.textContaining('边勾选、边聊、边让它改'), findsOneWidget);
 
-    // 返回编辑器 → 正文页签：向 AI 提建议入口可见
+    // 返回编辑器 → 正文页签：新工具条（无底部一排按钮）
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('正文').first);
     await tester.pumpAndSettle();
-    expect(find.text('向 AI 提建议'), findsOneWidget);
-    await tester.tap(find.text('向 AI 提建议'));
+    expect(find.text('AI 优化'), findsOneWidget);
+    expect(find.text('工具'), findsOneWidget);
+    expect(find.text('变更地图'), findsNothing);
+
+    // 打开工具面板
+    await tester.tap(find.text('工具'));
     await tester.pumpAndSettle();
-    expect(find.text('向 AI 提修改建议'), findsWidgets);
-    expect(find.textContaining('你的修改建议'), findsOneWidget);
+    expect(find.text('写作工具'), findsOneWidget);
+    expect(find.text('批注'), findsOneWidget);
+    expect(find.text('版本快照'), findsOneWidget);
+  });
+
+  testWidgets('换配色面板：选择后写入设置', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    SharedPreferences.setMockInitialValues({});
+    final state = AppState(keyStore: MemoryKeyStore(), persist: false);
+    await state.init();
+    await tester.pumpWidget(XichengxueApp(state: state));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('换配色'));
+    await tester.pumpAndSettle();
+    expect(find.text('换配色'), findsWidgets);
+    expect(find.text('黛蓝'), findsOneWidget);
+    expect(find.text('紫檀'), findsOneWidget);
+
+    await tester.tap(find.text('黛蓝'));
+    await tester.pumpAndSettle();
+    expect(state.data.settings.paletteId, 'blue');
   });
 }

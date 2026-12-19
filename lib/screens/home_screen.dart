@@ -284,6 +284,11 @@ class _DocsTabState extends State<_DocsTab> {
                   ),
                 ),
                 IconButton(
+                  tooltip: '换配色',
+                  onPressed: () => showPaletteSheet(context),
+                  icon: Icon(Icons.palette_outlined, color: pal.text),
+                ),
+                IconButton(
                   tooltip: '导入文档',
                   onPressed: _importDocument,
                   icon: Icon(Icons.file_upload_outlined, color: pal.text),

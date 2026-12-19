@@ -177,16 +177,209 @@ extension PaletteX on BuildContext {
       Theme.of(this).extension<AppPalette>() ?? AppPalette.light;
 }
 
-ThemeData buildAppTheme({
+/// 配色方案定义：只给出浅色模式的种子色，深色 / 高对比自动推导。
+class PaletteSpec {
+  final String id;
+  final String name;
+  final String description;
+  final Color accent;
+  final Color accentDeep;
+  final Color accentSoft;
+  final Color ink;
+  final Color bg;
+  final Color card;
+  final Color cardAlt;
+  final Color gold;
+
+  const PaletteSpec({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.accent,
+    required this.accentDeep,
+    required this.accentSoft,
+    required this.ink,
+    required this.bg,
+    required this.card,
+    required this.cardAlt,
+    required this.gold,
+  });
+}
+
+const List<PaletteSpec> palettePresets = [
+  PaletteSpec(
+    id: 'ink',
+    name: '墨青',
+    description: '默认 · 暖纸墨青',
+    accent: Color(0xFFE06A44),
+    accentDeep: Color(0xFFC85530),
+    accentSoft: Color(0xFFFBE6DC),
+    ink: Color(0xFF20363C),
+    bg: Color(0xFFF7F1E4),
+    card: Color(0xFFFFFDF8),
+    cardAlt: Color(0xFFF1E8D6),
+    gold: Color(0xFFE4BE7E),
+  ),
+  PaletteSpec(
+    id: 'blue',
+    name: '黛蓝',
+    description: '清冷 · 青灰纸面',
+    accent: Color(0xFF4F80A8),
+    accentDeep: Color(0xFF3A6588),
+    accentSoft: Color(0xFFE3EEF6),
+    ink: Color(0xFF1E3346),
+    bg: Color(0xFFF2F6FA),
+    card: Color(0xFFFFFFFF),
+    cardAlt: Color(0xFFE7EFF6),
+    gold: Color(0xFFDDB878),
+  ),
+  PaletteSpec(
+    id: 'cinnabar',
+    name: '朱砂',
+    description: '温润 · 红笺素纸',
+    accent: Color(0xFFC94F38),
+    accentDeep: Color(0xFFA83B26),
+    accentSoft: Color(0xFFFBE4DB),
+    ink: Color(0xFF3A2420),
+    bg: Color(0xFFFAF3EC),
+    card: Color(0xFFFFFDF9),
+    cardAlt: Color(0xFFF3E6DA),
+    gold: Color(0xFFDDB26A),
+  ),
+  PaletteSpec(
+    id: 'bamboo',
+    name: '竹青',
+    description: '清新 · 草木纸色',
+    accent: Color(0xFF4C8B6B),
+    accentDeep: Color(0xFF3A7055),
+    accentSoft: Color(0xFFE0F0E7),
+    ink: Color(0xFF22382F),
+    bg: Color(0xFFF3F7F1),
+    card: Color(0xFFFDFEFA),
+    cardAlt: Color(0xFFE6EFE4),
+    gold: Color(0xFFD9BE7A),
+  ),
+  PaletteSpec(
+    id: 'violet',
+    name: '紫檀',
+    description: '雅致 · 淡紫书卷',
+    accent: Color(0xFF8A63B0),
+    accentDeep: Color(0xFF6F4B93),
+    accentSoft: Color(0xFFF0E7F8),
+    ink: Color(0xFF2E2638),
+    bg: Color(0xFFF7F3FA),
+    card: Color(0xFFFFFDFF),
+    cardAlt: Color(0xFFEDE4F0),
+    gold: Color(0xFFDDBE8E),
+  ),
+  PaletteSpec(
+    id: 'amber',
+    name: '秋杏',
+    description: '温暖 · 杏黄信笺',
+    accent: Color(0xFFC98A3E),
+    accentDeep: Color(0xFFA96F28),
+    accentSoft: Color(0xFFF9EDD9),
+    ink: Color(0xFF3A2E1E),
+    bg: Color(0xFFFAF5EA),
+    card: Color(0xFFFFFDF7),
+    cardAlt: Color(0xFFF1E7D2),
+    gold: Color(0xFFDFC084),
+  ),
+];
+
+PaletteSpec paletteSpecById(String id) {
+  for (final p in palettePresets) {
+    if (p.id == id) return p;
+  }
+  return palettePresets.first;
+}
+
+/// 根据配色 id + 明暗 + 高对比生成完整调色板。
+AppPalette buildPalette(
+  String paletteId, {
   required bool dark,
   required bool highContrast,
 }) {
-  final AppPalette pal;
-  if (dark) {
-    pal = highContrast ? AppPalette.darkHigh : AppPalette.dark;
-  } else {
-    pal = highContrast ? AppPalette.lightHigh : AppPalette.light;
+  final spec = paletteSpecById(paletteId);
+  Color mix(Color a, Color b, double t) => Color.lerp(a, b, t)!;
+  if (!dark) {
+    final light = AppPalette(
+      bg: spec.bg,
+      card: spec.card,
+      cardAlt: spec.cardAlt,
+      text: const Color(0xFF22333A),
+      muted: const Color(0xFF64757B),
+      line: const Color(0xFFE2D8C4),
+      ink: spec.ink,
+      onInk: const Color(0xFFFAF4E5),
+      accent: spec.accent,
+      accentDeep: spec.accentDeep,
+      accentSoft: spec.accentSoft,
+      good: const Color(0xFF3E8E6E),
+      bad: const Color(0xFFC44536),
+      warn: const Color(0xFFB0772B),
+      gold: spec.gold,
+    );
+    if (!highContrast) return light;
+    return light.copyWith(
+      bg: const Color(0xFFFFFDF7),
+      card: Colors.white,
+      cardAlt: mix(spec.cardAlt, Colors.black, .04),
+      text: const Color(0xFF0A1215),
+      muted: const Color(0xFF3E4C51),
+      line: const Color(0xFF9AA6A9),
+      ink: mix(spec.ink, Colors.black, .3),
+      accent: mix(spec.accent, Colors.black, .18),
+      accentDeep: mix(spec.accentDeep, Colors.black, .18),
+      accentSoft: spec.accentSoft,
+      good: const Color(0xFF1E6B4F),
+      bad: const Color(0xFFA32618),
+      warn: const Color(0xFF7A4F11),
+      gold: mix(spec.gold, Colors.black, .25),
+    );
   }
+  final darkPal = AppPalette(
+    bg: mix(spec.ink, Colors.black, .58),
+    card: mix(spec.ink, Colors.black, .38),
+    cardAlt: mix(spec.ink, Colors.black, .22),
+    text: const Color(0xFFF1EADA),
+    muted: const Color(0xFF9DB0B4),
+    line: mix(spec.ink, Colors.white, .26),
+    ink: mix(spec.ink, Colors.black, .55),
+    onInk: const Color(0xFFFAF4E5),
+    accent: mix(spec.accent, Colors.white, .18),
+    accentDeep: mix(spec.accent, Colors.white, .1),
+    accentSoft: mix(spec.accent, spec.ink, .72),
+    good: const Color(0xFF6FBF9A),
+    bad: const Color(0xFFF08A80),
+    warn: const Color(0xFFE4BE7E),
+    gold: mix(spec.gold, Colors.white, .1),
+  );
+  if (!highContrast) return darkPal;
+  return darkPal.copyWith(
+    bg: const Color(0xFF050B0D),
+    card: mix(spec.ink, Colors.black, .72),
+    cardAlt: mix(spec.ink, Colors.black, .6),
+    text: Colors.white,
+    muted: const Color(0xFFD0DCDE),
+    line: const Color(0xFF6A878E),
+    ink: const Color(0xFF020708),
+    accent: mix(spec.accent, Colors.white, .4),
+    accentDeep: mix(spec.accent, Colors.white, .3),
+    accentSoft: mix(spec.accent, spec.ink, .75),
+    good: const Color(0xFF8FE0B8),
+    bad: const Color(0xFFFFA198),
+    warn: const Color(0xFFFFD68A),
+    gold: const Color(0xFFFFD68A),
+  );
+}
+
+ThemeData buildAppTheme({
+  required bool dark,
+  required bool highContrast,
+  String paletteId = 'ink',
+}) {
+  final pal = buildPalette(paletteId, dark: dark, highContrast: highContrast);
   final scheme = ColorScheme.fromSeed(
     seedColor: pal.ink,
     brightness: dark ? Brightness.dark : Brightness.light,

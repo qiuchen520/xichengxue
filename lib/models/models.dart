@@ -411,12 +411,18 @@ class SkillParams {
   bool propose;
   bool lockBlocks;
 
+  /// 深度思考模式与模型覆盖（'auto'/'': 按任务路由自动选）。
+  bool deepThink;
+  String modelKey;
+
   SkillParams({
     this.scope = '选中块',
     this.tone = '保持原风格',
     this.length = 0,
     this.propose = true,
     this.lockBlocks = false,
+    this.deepThink = false,
+    this.modelKey = '',
   });
 
   factory SkillParams.fromJson(Map<String, dynamic> j) => SkillParams(
@@ -425,6 +431,8 @@ class SkillParams {
         length: jInt(j['length'], 0),
         propose: jBool(j['propose'], true),
         lockBlocks: jBool(j['lockBlocks'], false),
+        deepThink: jBool(j['deepThink']),
+        modelKey: jStr(j['modelKey']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -433,6 +441,8 @@ class SkillParams {
         'length': length,
         'propose': propose,
         'lockBlocks': lockBlocks,
+        'deepThink': deepThink,
+        'modelKey': modelKey,
       };
 
   SkillParams copy() => SkillParams.fromJson(toJson());
@@ -1465,18 +1475,47 @@ class ChatMessage {
   String content;
   DateTime createdAt;
 
+  /// AI 回复的思考过程（服务商返回 reasoning 时才有，如 DeepSeek / OpenRouter / o 系列）。
+  String reasoning;
+
+  /// AI 回复使用的模型（展示用）。
+  String modelId;
+
+  /// 本轮消耗的 token 与估算费用（展示用）。
+  int tokens;
+  double costUsd;
+
+  /// 用户发这条消息时勾选的块（用于展示「针对 N 个勾选块」）。
+  List<String> selectedBlockIds;
+
+  /// 该消息是否在深度思考模式下产生。
+  bool deepThink;
+
   ChatMessage({
     required this.id,
     this.role = 'user',
     required this.content,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? DateTime.now();
+    this.reasoning = '',
+    this.modelId = '',
+    this.tokens = 0,
+    this.costUsd = 0,
+    List<String>? selectedBlockIds,
+    this.deepThink = false,
+  })  : createdAt = createdAt ?? DateTime.now(),
+        selectedBlockIds = selectedBlockIds ?? [];
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
         id: jStr(j['id']),
         role: jStr(j['role'], 'user'),
         content: jStr(j['content']),
         createdAt: jDate(j['createdAt']),
+        reasoning: jStr(j['reasoning']),
+        modelId: jStr(j['modelId']),
+        tokens: jInt(j['tokens']),
+        costUsd: jDouble(j['costUsd']),
+        selectedBlockIds: jStrs(j['selectedBlockIds']),
+        deepThink: jBool(j['deepThink']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -1484,6 +1523,12 @@ class ChatMessage {
         'role': role,
         'content': content,
         'createdAt': createdAt.toIso8601String(),
+        'reasoning': reasoning,
+        'modelId': modelId,
+        'tokens': tokens,
+        'costUsd': costUsd,
+        'selectedBlockIds': selectedBlockIds,
+        'deepThink': deepThink,
       };
 }
 
@@ -1836,6 +1881,12 @@ class AppSettings {
   String routingMode; // auto | cost | quality
   bool keyboardShortcuts;
 
+  /// 配色方案 id（见 theme.dart 的 palettePresets）。
+  String paletteId;
+
+  /// 是否已把旧任务的「流式输出」默认值迁移为开启（v1.2）。
+  bool streamingMigrated;
+
   AppSettings({
     this.themeMode = 'system',
     this.fontScale = 1.0,
@@ -1845,6 +1896,8 @@ class AppSettings {
     this.keepRecentSnapshots = 20,
     this.routingMode = 'auto',
     this.keyboardShortcuts = true,
+    this.paletteId = 'ink',
+    this.streamingMigrated = false,
   });
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
@@ -1867,6 +1920,8 @@ class AppSettings {
         'keepRecentSnapshots': keepRecentSnapshots,
         'routingMode': routingMode,
         'keyboardShortcuts': keyboardShortcuts,
+        'paletteId': paletteId,
+        'streamingMigrated': streamingMigrated,
       };
 
   AppSettings copy() => AppSettings.fromJson(toJson());
@@ -1905,6 +1960,10 @@ class Project {
   String radarComment;
   List<ReaderFeedback> readerFeedback;
   List<ChatMessage> chatHistory;
+
+  /// AI 对话 / AI 优化的模型覆盖（'' = 按任务路由自动选）与深度思考开关。
+  String chatModelKey;
+  bool chatDeepThink;
   List<String> selectedSkillIds;
   SkillParams skillParams;
   ContextScope contextScope;
@@ -1943,6 +2002,8 @@ class Project {
     this.radarComment = '',
     List<ReaderFeedback>? readerFeedback,
     List<ChatMessage>? chatHistory,
+    this.chatModelKey = '',
+    this.chatDeepThink = false,
     List<String>? selectedSkillIds,
     SkillParams? skillParams,
     ContextScope? contextScope,
@@ -2011,6 +2072,8 @@ class Project {
             jList(j['readerFeedback']).map(ReaderFeedback.fromJson).toList(),
         chatHistory:
             jList(j['chatHistory']).map(ChatMessage.fromJson).toList(),
+        chatModelKey: jStr(j['chatModelKey']),
+        chatDeepThink: jBool(j['chatDeepThink']),
         selectedSkillIds: jStrs(j['selectedSkillIds']),
         skillParams: SkillParams.fromJson(jMap(j['skillParams'])),
         contextScope: ContextScope.fromJson(jMap(j['contextScope'])),
@@ -2050,6 +2113,8 @@ class Project {
         'radarComment': radarComment,
         'readerFeedback': readerFeedback.map((e) => e.toJson()).toList(),
         'chatHistory': chatHistory.map((e) => e.toJson()).toList(),
+        'chatModelKey': chatModelKey,
+        'chatDeepThink': chatDeepThink,
         'selectedSkillIds': selectedSkillIds,
         'skillParams': skillParams.toJson(),
         'contextScope': contextScope.toJson(),

@@ -223,11 +223,11 @@ class _EditorScreenState extends State<EditorScreen>
         ),
         actions: [
           IconButton(
-            tooltip: 'AI 写作对话',
+            tooltip: 'AI 优化',
             onPressed: () => Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => AiChatScreen(projectId: widget.projectId),
+              builder: (_) => AiStudioScreen(projectId: widget.projectId),
             )),
-            icon: Icon(Icons.forum_outlined, color: pal.text),
+            icon: Icon(Icons.auto_awesome_outlined, color: pal.text),
           ),
           IconButton(
             tooltip: '导出与备份',

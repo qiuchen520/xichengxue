@@ -48,14 +48,20 @@ class _XichengxueAppState extends State<XichengxueApp> {
               Brightness.dark;
           final dark = s.themeMode == 'dark' ||
               (s.themeMode == 'system' && platformDark);
-          final palette = dark
-              ? (s.highContrast ? AppPalette.darkHigh : AppPalette.dark)
-              : (s.highContrast ? AppPalette.lightHigh : AppPalette.light);
+          final palette = buildPalette(
+            s.paletteId,
+            dark: dark,
+            highContrast: s.highContrast,
+          );
           return MaterialApp(
             title: '曦城学',
             debugShowCheckedModeBanner: false,
             navigatorKey: _navKey,
-            theme: buildAppTheme(dark: dark, highContrast: s.highContrast),
+            theme: buildAppTheme(
+              dark: dark,
+              highContrast: s.highContrast,
+              paletteId: s.paletteId,
+            ),
             builder: (context, child) {
               final mq = MediaQuery.of(context);
               final scale = s.fontScale.clamp(0.85, 1.4).toDouble();
