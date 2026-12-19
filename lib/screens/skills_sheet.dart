@@ -625,6 +625,38 @@ class _SkillParamsSheetState extends State<_SkillParamsSheet> {
           value: _params.lockBlocks,
           onChanged: (v) => setState(() => _params.lockBlocks = v),
         ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('深度思考', style: TextStyle(fontSize: 14, color: pal.text)),
+          subtitle: Text('优先用推理模型 + 更深入分析（适用于改写、精修、去 AI 味等）',
+              style: TextStyle(fontSize: 12, color: pal.muted)),
+          value: _params.deepThink,
+          onChanged: (v) => setState(() => _params.deepThink = v),
+        ),
+        const SizedBox(height: 4),
+        DropdownButtonFormField<String>(
+          value: _params.modelKey,
+          isExpanded: true,
+          decoration: const InputDecoration(
+            labelText: '本次请求使用的模型（自动 = 按任务路由）',
+          ),
+          items: [
+            const DropdownMenuItem(value: '', child: Text('自动（按任务路由）')),
+            for (final m in context
+                .watch<AppState>()
+                .data
+                .models
+                .where((m) => m.enabled && !m.hidden))
+              DropdownMenuItem(
+                value: m.key,
+                child: Text(
+                  '${context.read<AppState>().providerById(m.providerId)?.name ?? m.providerId} / ${m.id}',
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+          onChanged: (v) => setState(() => _params.modelKey = v ?? ''),
+        ),
         const SizedBox(height: 14),
         FilledButton(
           onPressed: () {

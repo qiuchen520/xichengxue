@@ -6,6 +6,7 @@ import '../services/templates.dart';
 import '../state/app_state.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'ai_chat_screen.dart';
 
 /// 新增批注弹窗（返回是否已添加）。
 Future<bool> showAddAnnotationDialog(
@@ -180,6 +181,8 @@ class _BlockEditorSheetState extends State<_BlockEditorSheet> {
   late final TextEditingController _ctrl;
   String _tone = '保持原风格';
   double _length = 0;
+  bool _deepThink = false;
+  String _modelKey = '';
 
   static const _tones = [
     '保持原风格',
@@ -197,8 +200,38 @@ class _BlockEditorSheetState extends State<_BlockEditorSheet> {
     super.initState();
     final b = context.read<AppState>().projectById(widget.projectId)?.blockById(widget.blockId);
     _ctrl = TextEditingController(text: b?.text ?? '');
-    _tone = context.read<AppState>().projectById(widget.projectId)?.skillParams.tone ?? '保持原风格';
+    final sp = context.read<AppState>().projectById(widget.projectId)?.skillParams;
+    _tone = sp?.tone ?? '保持原风格';
     if (!_tones.contains(_tone)) _tone = '保持原风格';
+    _deepThink = sp?.deepThink ?? false;
+    _modelKey = sp?.modelKey ?? '';
+  }
+
+  void _saveAiOptions(AppState state, {bool? deepThink, String? modelKey}) {
+    final p = state.projectById(widget.projectId);
+    if (p == null) return;
+    final sp = p.skillParams.copy();
+    if (deepThink != null) sp.deepThink = deepThink;
+    if (modelKey != null) sp.modelKey = modelKey;
+    state.updateSkillParams(widget.projectId, sp);
+  }
+
+  String _modelLabel(AppState state) {
+    for (final m in state.data.models) {
+      if (m.key == _modelKey) return m.id;
+    }
+    return _modelKey;
+  }
+
+  Future<void> _pickModel(AppState state) async {
+    final picked = await showModelPicker(
+      context,
+      currentKey: _modelKey,
+      title: '选择模型（本块修改）',
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _modelKey = picked);
+    _saveAiOptions(state, modelKey: picked);
   }
 
   @override
@@ -264,6 +297,8 @@ class _BlockEditorSheetState extends State<_BlockEditorSheet> {
       length: _length.round(),
       propose: true,
       lockBlocks: state.projectById(widget.projectId)?.skillParams.lockBlocks ?? false,
+      deepThink: _deepThink,
+      modelKey: _modelKey,
     );
     if (!mounted) return;
     Navigator.of(context).pop();
@@ -552,6 +587,65 @@ class _BlockEditorSheetState extends State<_BlockEditorSheet> {
                         ),
                       ],
                     ),
+                    Row(
+                      children: [
+                        Text('AI',
+                            style: TextStyle(fontSize: 12, color: pal.muted)),
+                        const SizedBox(width: 8),
+                        FilterChip(
+                          label: const Text('深度思考'),
+                          avatar: Icon(Icons.psychology_alt_outlined,
+                              size: 14,
+                              color: _deepThink ? pal.accentDeep : pal.muted),
+                          selected: _deepThink,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (v) {
+                            setState(() => _deepThink = v);
+                            _saveAiOptions(state, deepThink: v);
+                          },
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => _pickModel(state),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 9, vertical: 6),
+                              decoration: BoxDecoration(
+                                color: pal.card,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: pal.line),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.memory_rounded,
+                                      size: 13, color: pal.ink),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      _modelKey.isEmpty
+                                          ? '自动选模型'
+                                          : _modelLabel(state),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: pal.text),
+                                    ),
+                                  ),
+                                  Icon(Icons.expand_more_rounded,
+                                      size: 14, color: pal.muted),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
                     Row(
                       children: [
                         Text('长度',

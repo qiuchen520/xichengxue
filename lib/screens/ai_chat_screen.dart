@@ -1249,3 +1249,98 @@ class _ReasoningBlockState extends State<_ReasoningBlock> {
     );
   }
 }
+
+
+/// 通用模型选择器：返回选中的 modelKey（'' 表示自动）；取消返回 null。
+Future<String?> showModelPicker(
+  BuildContext context, {
+  required String currentKey,
+  String title = '选择模型',
+}) async {
+  final state = context.read<AppState>();
+  final models = state.data.models
+      .where((m) => m.enabled && !m.hidden)
+      .toList()
+    ..sort((a, b) => a.key.compareTo(b.key));
+  return showAppSheet<String>(
+    context,
+    title: title,
+    heightFactor: 0.75,
+    builder: (ctx) {
+      final pal = ctx.pal;
+      Widget tile(String t, String sub, bool selected, String value) {
+        return InkWell(
+          onTap: () => Navigator.pop(ctx, value),
+          borderRadius: BorderRadius.circular(13),
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 7),
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: selected ? pal.accentSoft : pal.bg,
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(
+                  color:
+                      selected ? pal.accent.withValues(alpha: .55) : pal.line),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  selected
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                  size: 19,
+                  color: selected ? pal.accentDeep : pal.muted,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(t,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: pal.text)),
+                      const SizedBox(height: 2),
+                      Text(sub,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 11, color: pal.muted, height: 1.35)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(14, 2, 14, 16),
+        children: [
+          Text('只影响本次技能参数 / 块编辑发出的 AI 请求；其它任务仍按「任务路由」执行。',
+              style: TextStyle(fontSize: 11.5, color: pal.muted, height: 1.45)),
+          const SizedBox(height: 8),
+          tile('自动选择（按任务路由）', '由任务路由与成本/质量优先模式决定', currentKey.isEmpty, ''),
+          if (models.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Text('还没有启用的模型：请先到「模型管理」启用或拉取模型。',
+                  style: TextStyle(fontSize: 12.5, color: pal.muted)),
+            )
+          else
+            for (final m in models)
+              tile(
+                '${state.providerById(m.providerId)?.name ?? m.providerId} / ${m.displayName.isEmpty ? m.id : m.displayName}',
+                '${m.id}${m.capabilities.contains('reasoning') ? ' · 推理' : ''}${m.capabilities.contains('longContext') ? ' · 长上下文' : ''}',
+                currentKey == m.key,
+                m.key,
+              ),
+        ],
+      );
+    },
+  );
+}
