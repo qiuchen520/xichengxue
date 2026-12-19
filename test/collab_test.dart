@@ -140,7 +140,8 @@ void main() {
     expect(chat, contains('工具调用'));
     final reviews = reviewsToMarkdown(p);
     expect(reviews, contains('批阅请求与问答清单'));
-    expect(reviews, contains('「迫不急待」→「迫不及待」'));
+    expect(reviews, contains('原文片段：迫不急待'));
+    expect(reviews, contains('建议改为：迫不及待'));
     expect(reviews, contains('位置：块 1'));
     expect(reviews, contains('AI 问题与回答'));
     expect(reviews, contains('回答：口语'));

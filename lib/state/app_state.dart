@@ -1491,6 +1491,8 @@ class AppState extends ChangeNotifier {
       final toRemove = <RevisionSnapshot>[];
       for (final s in p.snapshots) {
         if (s.trigger == 'manual') continue;
+        // 被对话消息关联的快照保留：消息的「回滚到当时文档」始终可用。
+        if (p.chatHistory.any((m) => m.snapshotId == s.id)) continue;
         autoCount++;
         if (autoCount > keep) toRemove.add(s);
       }
@@ -2873,6 +2875,7 @@ class AppState extends ChangeNotifier {
         error: error,
       );
       tools.add(t);
+      if (_chatDrafts[projectId] != null) notifyListeners();
       return t;
     }
 
@@ -2982,11 +2985,13 @@ class AppState extends ChangeNotifier {
       ..proposalIds = []
       ..questionIds = []
       ..refBlockIds = []
-      ..tools = [];
+      ..tools = tools;
     _chatDrafts[projectId] = aiMsg;
     p.updatedAt = DateTime.now();
     notifyListeners();
 
+    // 生成回复工具先以「调用中」出现，完成后原地更新（工具可见：调用中 / 成功 / 失败）。
+    final replyTool = tool('生成回复', status: 'running', summary: '流式生成中…');
     try {
       final res = await tasks.chatReply(
         project: p,
@@ -3018,11 +3023,12 @@ class AppState extends ChangeNotifier {
       aiMsg.modelId = res.meta.modelId;
       aiMsg.tokens = res.meta.totalTokens;
       aiMsg.costUsd = res.meta.costUsd;
-      tool('生成回复',
-          summary: '${text.length} 字 · ${res.meta.modelId}',
-          detail: aiMsg.reasoning.isEmpty
-              ? '服务商未返回思考过程'
-              : '思考过程 ${aiMsg.reasoning.length} 字（折叠展示，不写入正文）');
+      replyTool
+        ..status = 'success'
+        ..summary = '${text.length} 字 · ${res.meta.modelId}'
+        ..detail = aiMsg.reasoning.isEmpty
+            ? '服务商未返回思考过程'
+            : '思考过程 ${aiMsg.reasoning.length} 字（折叠展示，不写入正文）';
 
       final sortedNow = p.sortedBlocks();
       final refs = <String>{
@@ -3034,6 +3040,8 @@ class AppState extends ChangeNotifier {
       // 3) 修订提案：编辑模式按指令改当前范围；建议模式只改确实需要的块。
       if ((mode == ChatMode.edit || mode == ChatMode.suggest) &&
           targets.isNotEmpty) {
+        final propTool =
+            tool('生成修订提案', status: 'running', summary: '正在生成提案…');
         try {
           final sres = await tasks.suggestRevisions(
             project: p,
@@ -3082,17 +3090,22 @@ class AppState extends ChangeNotifier {
           aiMsg.proposalIds = created;
           aiMsg.tokens += sres.meta.totalTokens;
           aiMsg.costUsd += sres.meta.costUsd;
-          tool('生成修订提案',
-              summary: created.isEmpty
-                  ? '没有需要改动的块'
-                  : '生成 ${created.length} 个修订提案（待接受）',
-              detail: created.isEmpty
-                  ? '${mode == ChatMode.edit ? '各块按指令改写后与原文一致' : 'AI 认为按这条指令不需要改'}'
-                  : '接受 / 拒绝 / 改一改 / 部分接受由你决定；接受后才写入正文。');
+          propTool
+            ..status = 'success'
+            ..summary = created.isEmpty
+                ? '没有需要改动的块'
+                : '生成 ${created.length} 个修订提案（待接受）'
+            ..detail = created.isEmpty
+                ? '${mode == ChatMode.edit ? '各块按指令改写后与原文一致' : 'AI 认为按这条指令不需要改'}'
+                : '接受 / 拒绝 / 改一改 / 部分接受由你决定；接受后才写入正文。';
+          notifyListeners();
         } on AiError catch (e) {
           if (e.kind == AiErrorKind.cancelled || cancel.isCancelled) rethrow;
-          tool('生成修订提案',
-              status: 'failed', summary: '修订提案生成失败', error: e.message);
+          propTool
+            ..status = 'failed'
+            ..summary = '修订提案生成失败'
+            ..error = e.message;
+          notifyListeners();
         }
       }
 
@@ -3134,6 +3147,13 @@ class AppState extends ChangeNotifier {
       return null;
     } on AiError catch (e) {
       _chatDrafts.remove(projectId);
+      if (replyTool.status == 'running') {
+        final cancelled = e.kind == AiErrorKind.cancelled || cancel.isCancelled;
+        replyTool
+          ..status = cancelled ? 'skipped' : 'failed'
+          ..summary = cancelled ? '已取消' : '生成失败'
+          ..error = cancelled ? '用户取消' : e.message;
+      }
       aiMsg
         ..content = aiMsg.content.trim()
         ..tools = tools;
@@ -3152,6 +3172,12 @@ class AppState extends ChangeNotifier {
       rethrow;
     } catch (e) {
       _chatDrafts.remove(projectId);
+      if (replyTool.status == 'running') {
+        replyTool
+          ..status = 'failed'
+          ..summary = '生成失败'
+          ..error = '$e';
+      }
       aiMsg
         ..content = aiMsg.content.trim()
         ..status = 'error'
@@ -3194,16 +3220,19 @@ class AppState extends ChangeNotifier {
     final cur = projectById(projectId);
     if (cur == null) return 0;
     var added = 0;
-    void addTool(String name, String status, String summary,
+    ToolCall addTool(String name, String status, String summary,
         {String detail = '', String error = ''}) {
-      tools?.add(ToolCall(
+      final t = ToolCall(
         id: newId('tool'),
         name: name,
         status: status,
         summary: summary,
         detail: detail,
         error: error,
-      ));
+      );
+      tools?.add(t);
+      if (_chatDrafts[projectId] != null) notifyListeners();
+      return t;
     }
 
     final ids = targets.map((b) => b.id).toList();
@@ -3228,6 +3257,7 @@ class AppState extends ChangeNotifier {
       );
     }
     if (useAi && targets.isNotEmpty) {
+      final aiTool = addTool('AI 批阅', 'running', 'AI 正在批阅…');
       try {
         final res = await tasks.reviewBlocks(
           project: cur,
@@ -3264,22 +3294,29 @@ class AppState extends ChangeNotifier {
           if (_addReviewIfNew(cur, r)) n++;
         }
         added += n;
-        addTool(
-          'AI 批阅',
-          'success',
-          'AI 发现 ${res.items.length} 条，新增 $n 条',
-          detail: res.items.isEmpty
+        aiTool
+          ..status = 'success'
+          ..summary = 'AI 发现 ${res.items.length} 条，新增 $n 条'
+          ..detail = res.items.isEmpty
               ? 'AI 未发现值得改的问题'
               : res.items
                   .take(6)
                   .map((e) => '${reviewTypeLabel(e.type)}：${e.issue}')
-                  .join('；'),
-        );
+                  .join('；');
+        if (_chatDrafts[projectId] != null) notifyListeners();
       } on AiError catch (e) {
         if (e.kind == AiErrorKind.cancelled || (cancel?.isCancelled ?? false)) {
+          aiTool
+            ..status = 'skipped'
+            ..summary = '已取消'
+            ..error = '用户取消';
           rethrow;
         }
-        addTool('AI 批阅', 'failed', 'AI 批阅失败', error: e.message);
+        aiTool
+          ..status = 'failed'
+          ..summary = 'AI 批阅失败'
+          ..error = e.message;
+        if (_chatDrafts[projectId] != null) notifyListeners();
       }
     }
     if (added > 0) {

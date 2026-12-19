@@ -1264,15 +1264,6 @@ class _BodyTabState extends State<BodyTab> {
                   showBlockEditorSheet(context, widget.projectId, b.id);
                 }
               },
-              onLongPress: _multi
-                  ? null
-                  : () async {
-                      if (b.isLocked) {
-                        state.toggleBlockLock(widget.projectId, b.id);
-                        return;
-                      }
-                      await showBlockEditorSheet(context, widget.projectId, b.id);
-                    },
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(6, 2, 8, 2),
                 child: b.type == BlockType.quote
