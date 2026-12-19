@@ -454,8 +454,8 @@ void main() {
     expect(p.blockById(b2.id)!.text, '她再接再厉地读书。');
     expect(p.reviews.where((r) => r.pending), isEmpty);
 
-    s.reviews.add(ReviewRequest(id: 'r4', blockId: b1.id, type: 'logic', issue: '逻辑'));
-    s.reviews.add(ReviewRequest(id: 'r5', blockId: b2.id, type: 'tone', issue: '口吻'));
+    p.reviews.add(ReviewRequest(id: 'r4', blockId: b1.id, type: 'logic', issue: '逻辑'));
+    p.reviews.add(ReviewRequest(id: 'r5', blockId: b2.id, type: 'tone', issue: '口吻'));
     expect(s.rejectReviews(p.id, ['r4', 'r5', 'missing']), 2);
     expect(p.reviews.where((r) => r.id == 'r4').single.status, 'rejected');
     expect(s.rejectReviews(p.id, ['r4']), 0);
