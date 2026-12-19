@@ -1534,15 +1534,25 @@ class _AiStudioScreenState extends State<AiStudioScreen> {
   Widget _statusStrip(BuildContext context, AppState state, Project p) {
     final pal = context.pal;
     final pendingReviews = p.reviews.where((r) => r.pending).length;
-    final jobs = state.queue
-        .where((j) =>
-            j.projectId == widget.projectId &&
-            (j.active ||
-                j.waiting ||
-                j.status == QueueStatus.failed ||
-                j.status == QueueStatus.cancelled))
-        .take(4)
-        .toList();
+    // 进行中 / 等待回答 / 失败 / 取消都显示；完成只显示最近一条（避免历史刷屏）。
+    final jobs = <TaskQueueItem>[];
+    var doneShown = false;
+    for (final j in state.queue) {
+      if (j.projectId != widget.projectId) continue;
+      if (!(j.active ||
+          j.waiting ||
+          j.status == QueueStatus.failed ||
+          j.status == QueueStatus.cancelled ||
+          j.status == QueueStatus.success)) {
+        continue;
+      }
+      if (j.status == QueueStatus.success) {
+        if (doneShown) continue;
+        doneShown = true;
+      }
+      jobs.add(j);
+      if (jobs.length >= 4) break;
+    }
     if (pendingReviews == 0 && jobs.isEmpty) return const SizedBox.shrink();
     return Container(
       width: double.infinity,
@@ -1650,6 +1660,10 @@ class _AiStudioScreenState extends State<AiStudioScreen> {
           onPressed: () => state.cancelTask(j.id),
         ));
       }
+    } else if (j.status == QueueStatus.success) {
+      leading =
+          Icon(Icons.check_circle_outline_rounded, size: 14, color: pal.good);
+      text = '完成 · ${j.title}';
     } else if (j.status == QueueStatus.failed) {
       leading = Icon(Icons.error_outline_rounded, size: 14, color: pal.bad);
       text = '失败 · ${j.title}：${j.error}';
@@ -2117,6 +2131,10 @@ class _AiStudioScreenState extends State<AiStudioScreen> {
                     if (isErr) ...[
                       const SizedBox(width: 4),
                       Pill('失败', color: pal.bad),
+                    ],
+                    if (!isStream && !isErr && !isCancel) ...[
+                      const SizedBox(width: 4),
+                      Pill('完成', color: pal.good),
                     ],
                     const Spacer(),
                     InkWell(

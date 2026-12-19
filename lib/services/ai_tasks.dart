@@ -1100,6 +1100,7 @@ $buf
     String? modelKeyOverride,
     CancelToken? cancel,
     List<Block> targets = const [],
+    bool eager = false,
   }) async {
     const schema = {
       'type': 'object',
@@ -1136,7 +1137,8 @@ $buf
       task: AiTask.clarify,
       system: '$_systemBase\n\n本次任务不是改正文，而是判断「在动手修改前，是否必须先问学生几个问题」。\n'
           '只有缺少关键信息、不同选择会明显影响改法时才提问，例如：想重点改哪一段、想加什么真实经历/细节、往哪个方向改（更具体/更简洁/更口语/更抒情）、称呼或人称、字数限制、是否保留某个句子。\n'
-          '能从正文或学生消息里推断出来的不要问；不要为了凑数而问；最多 5 个，通常 0–3 个。\n'
+          '能从正文或学生消息里推断出来的不要问；不要为了凑数而问；最多 5 个。'
+          '${eager ? '当前是「积极」主动程度：可以更主动地提问，通常 2–4 个，帮学生把改法问清楚。' : '当前是「正常」主动程度：只在缺少关键信息时提问，通常 0–3 个。'}\n'
           '每个问题给出 kind：single（单选，需 2–4 个 options）、multi（多选，options，可加 allowCustom）、fill（填空，无 options）、confirm（确认，options 固定为 ["是","否"]）、material（从学生素材库里选，options 可留空）。\n'
           '如果不需要提问，返回 {"questions": []}。',
       user: '''${_brief(project)}

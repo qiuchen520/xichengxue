@@ -326,14 +326,23 @@ class _TaskBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pal = context.pal;
-    final jobs = state.queue
-        .where((j) =>
-            j.active ||
-            j.waiting ||
-            j.status == QueueStatus.failed ||
-            j.status == QueueStatus.cancelled)
-        .take(3)
-        .toList();
+    final jobs = <TaskQueueItem>[];
+    var doneShown = false;
+    for (final j in state.queue) {
+      if (!(j.active ||
+          j.waiting ||
+          j.status == QueueStatus.failed ||
+          j.status == QueueStatus.cancelled ||
+          j.status == QueueStatus.success)) {
+        continue;
+      }
+      if (j.status == QueueStatus.success) {
+        if (doneShown) continue;
+        doneShown = true;
+      }
+      jobs.add(j);
+      if (jobs.length >= 3) break;
+    }
     if (jobs.isEmpty) return const SizedBox.shrink();
     return Container(
       width: double.infinity,
@@ -362,13 +371,17 @@ class _TaskBar extends StatelessWidget {
                                     ? Icons.error_outline_rounded
                                     : (job.status == QueueStatus.cancelled
                                         ? Icons.block_rounded
-                                        : Icons.schedule_rounded)),
+                                        : (job.status == QueueStatus.success
+                                            ? Icons.check_circle_outline_rounded
+                                            : Icons.schedule_rounded))),
                             size: 14,
                             color: job.waiting
                                 ? pal.accentDeep
                                 : (job.status == QueueStatus.failed
                                     ? pal.bad
-                                    : pal.muted),
+                                    : (job.status == QueueStatus.success
+                                        ? pal.good
+                                        : pal.muted)),
                           ),
                   ),
                   const SizedBox(width: 7),
@@ -380,7 +393,9 @@ class _TaskBar extends StatelessWidget {
                               ? '${job.title} · 失败：${job.error}'
                               : job.status == QueueStatus.cancelled
                                   ? '${job.title} · 已取消${job.error.isNotEmpty && job.error != '已取消' ? '（${job.error}）' : ''}'
-                                  : '${job.title} · ${job.status.label}',
+                                  : job.status == QueueStatus.success
+                                      ? '${job.title} · 完成'
+                                      : '${job.title} · ${job.status.label}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -423,7 +438,9 @@ class _TaskBar extends StatelessWidget {
                           size: 18, color: pal.muted),
                       onPressed: () => state.cancelTask(job.id),
                     ),
-                  if (!job.active && !job.waiting)
+                  if (!job.active &&
+                      !job.waiting &&
+                      job.status != QueueStatus.success)
                     TextButton(
                       style: TextButton.styleFrom(
                         minimumSize: const Size(0, 28),

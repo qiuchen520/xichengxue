@@ -2911,6 +2911,7 @@ class AppState extends ChangeNotifier {
           modelKeyOverride: p.chatModelKey.isEmpty ? null : p.chatModelKey,
           cancel: cancel,
           targets: targets,
+          eager: proactivity == Proactivity.active,
         );
         if (plan.questions.isNotEmpty) {
           final msgId = newId('msg');
