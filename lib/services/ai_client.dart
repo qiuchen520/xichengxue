@@ -568,6 +568,7 @@ class AiClient {
     double? temperature,
     int? maxTokens,
     bool deepThink = false,
+    String? modelKeyOverride,
     CancelToken? cancel,
   }) async {
     dynamic data;
@@ -586,6 +587,7 @@ class AiClient {
         maxTokens: maxTokens,
         json: true,
         deepThink: deepThink,
+        modelKeyOverride: modelKeyOverride,
         cancel: cancel,
       );
       total = total == null ? res : _sumResults(total, res);
