@@ -93,6 +93,14 @@ void main() {
       tokens: 12,
       proposalIds: ['prop1'],
       questionIds: ['q1'],
+      tools: [
+        ToolCall(
+          id: 't1',
+          name: '生成修订提案',
+          status: 'success',
+          summary: '生成 1 个修订提案（待接受）',
+        ),
+      ],
     ));
     p.questions.add(AiQuestion(
       id: 'q1',
